@@ -66,6 +66,7 @@ impl Detour {
     /// # Safety
     /// `image..image+length` must be readable, `replacement` must have the function's signature, and
     /// no thread may be in the first bytes of the function while they are replaced.
+    #[track_caller]
     pub unsafe fn install(
         image: *mut u8,
         length: usize,
@@ -82,6 +83,7 @@ impl Detour {
     ///
     /// # Safety
     /// As for `install`.
+    #[track_caller]
     pub unsafe fn install_at(
         function: *mut u8,
         stolen: usize,
@@ -104,6 +106,7 @@ impl Detour {
     /// # Safety
     /// `replacement` must go on from there as the function would, nothing may jump into the replaced
     /// code after its first byte, and no thread may be in it while it is replaced.
+    #[track_caller]
     pub unsafe fn replace_at(address: *mut u8, length: usize, replacement: usize) -> Option<Self> {
         let replaced = std::slice::from_raw_parts(address, length).to_vec();
         let mut patch = vec![0x90; length];
@@ -115,6 +118,7 @@ impl Detour {
     ///
     /// # Safety
     /// The code must still be valid with the new bytes, for a thread that is about to run it too.
+    #[track_caller]
     pub unsafe fn overwrite(address: *mut u8, bytes: &[u8]) -> Option<Self> {
         let replaced = std::slice::from_raw_parts(address, bytes.len()).to_vec();
         win::write_code(address, bytes).then_some(Self { function: address, replaced })
@@ -126,6 +130,7 @@ impl Detour {
     /// # Safety
     /// `call` must be a `call` instruction, and `replacement` must have the called function's signature,
     /// as changed by `before_jump`.
+    #[track_caller]
     pub unsafe fn redirect_call(call: *mut u8, before_jump: &[u8], replacement: usize) -> Option<Self> {
         let mut relay = before_jump.to_vec();
         relay.extend(absolute_jump(replacement));
@@ -143,6 +148,7 @@ impl Detour {
     }
 
     /// The trampoline stays allocated, for a call that is still inside it.
+    #[track_caller]
     pub fn remove(&self) -> bool {
         unsafe { win::write_code(self.function, &self.replaced) }
     }

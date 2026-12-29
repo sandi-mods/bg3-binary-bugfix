@@ -4,8 +4,9 @@
 #   .\release.ps1 1.5.0     that exact version
 #
 # It raises the version in dll\Cargo.toml, runs build.ps1, commits the new version and tags it
-# v<version>. The DLL goes to dll\dist\BinaryBugfix-<version>\, and that folder is zipped beside it,
-# ready to upload. If the build fails, the old version is put back. It does not push.
+# v<version>. The DLL and the reporter go to dist\BinaryBugfix-<version>\, and are zipped beside that
+# folder, ready to upload. Keep the .pdb file beside the zip: it gives the function names for the
+# addresses in crash reports. If the build fails, the old version is put back. It does not push.
 #Requires -Version 7
 # Older versions write zips that do not unpack properly on Linux.
 param(
@@ -39,7 +40,7 @@ $version = switch ($NewVersion) {
 }
 
 $tag = "v$version"
-$versionFolder = "dll\dist\BinaryBugfix-$version"
+$versionFolder = "dist\BinaryBugfix-$version"
 $zip = "$versionFolder.zip"
 if ([version]$version -le [version]"$major.$minor.$patch") { throw "$version is not above the current $major.$minor.$patch." }
 if (git tag --list $tag) { throw "Tag $tag already exists." }
@@ -62,6 +63,7 @@ git tag -a $tag -m "Binary Bugfix $version"
 Assert-Success "The release is committed, but tagging it $tag"
 
 New-Item -ItemType Directory $versionFolder | Out-Null
-Copy-Item 'dll\dist\BinaryBugfix.dll' $versionFolder
-Compress-Archive $versionFolder $zip
+Copy-Item 'dist\BinaryBugfix.dll', 'dist\BinaryBugfixReporter.exe' $versionFolder
+Compress-Archive "$versionFolder\*" $zip
+Copy-Item 'dll\target\x86_64-pc-windows-msvc\release\BinaryBugfix.pdb' "$versionFolder.pdb"
 Write-Host "Released $tag, ready to upload: $zip"

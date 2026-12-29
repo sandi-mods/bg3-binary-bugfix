@@ -13,8 +13,8 @@ pub fn describe(image: &[u8]) -> String {
     }
 }
 
-/// "Product version" on the Details page of the exe's properties.
-fn product_version(image: &[u8]) -> Option<String> {
+/// "Product version" on the Details page of the properties of an exe or DLL.
+pub fn product_version(image: &[u8]) -> Option<String> {
     let resources = resources(image)?;
     let key: Vec<u8> = "ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
     let after_key = resources.windows(key.len()).position(|bytes| bytes == key)? + key.len();

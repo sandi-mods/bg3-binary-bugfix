@@ -7,9 +7,12 @@
 //! - F10 removes the hooks and unloads, as unload.ps1 does
 //! - F11 goes through: slow frames when roll bonuses appear without the fix, with the fix, and neither
 //! - F12 switches the two beast shape dialog tests off and back (the game's own from load)
+//!
+//! Setting one of the events in `CRASH_EVENTS` crashes the game in that way.
 
 use crate::polymorph_check::{GroupTest, BEAST_SHAPE_SITE, NPC_BEAST_SHAPE_SITE};
-use crate::{card_sequence, card_sequence_trace, crit_rules, image_size, log, spell_ability, status_prototype, symbols, watch, win};
+use crate::{card_sequence, card_sequence_trace, crash_kinds, crit_rules, image_size, log, named_event, spell_ability};
+use crate::{status_prototype, symbols, watch, win};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -24,9 +27,20 @@ const F10: i32 = 0x79;
 const F11: i32 = 0x7A;
 const F12: i32 = 0x7B;
 
+type CrashTheGame = fn(game_image: &[u8]);
+
+const CRASH_EVENTS: [(&str, CrashTheGame); 5] = [
+    ("Local\\BinaryBugfixCrash-ours", |_| crash_kinds::read_from_nowhere()),
+    ("Local\\BinaryBugfixCrash-panic", |_| panic!("on purpose, for a test")),
+    ("Local\\BinaryBugfixCrash-stack", |_| crash_kinds::fill_the_stack()),
+    ("Local\\BinaryBugfixCrash-game", crash_kinds::call_game_with_bad_address),
+    ("Local\\BinaryBugfixCrash-other-thread", crash_kinds::start_game_code_with_bad_address),
+];
+
 pub struct DevTools {
     module: win::Module,
     base: usize,
+    crash_requests: Vec<(win::Handle, CrashTheGame)>,
     highest_stat_key: Hotkey,
     crit_rules_key: Hotkey,
     report_key: Hotkey,
@@ -52,6 +66,7 @@ impl DevTools {
         Self {
             module,
             base,
+            crash_requests: CRASH_EVENTS.map(|(event, crash)| (named_event(event), crash)).to_vec(),
             highest_stat_key: Hotkey::new(F6),
             crit_rules_key: Hotkey::new(F7),
             report_key: Hotkey::new(F9),
@@ -65,6 +80,12 @@ impl DevTools {
 
     /// Handles the hotkeys. True when asked to unload.
     pub fn poll(&mut self) -> bool {
+        for &(request, crash) in &self.crash_requests {
+            if unsafe { win::WaitForSingleObject(request, 0) } == 0 {
+                let length = image_size(self.base) as usize;
+                crash(unsafe { std::slice::from_raw_parts(self.base as *const u8, length) });
+            }
+        }
         if self.highest_stat_key.pressed() {
             let state = if toggle(&spell_ability::ENABLED) { "the highest class stat" } else { "the game's choice (unchanged)" };
             log(self.module, &format!("items and scrolls now cast with {state}"));

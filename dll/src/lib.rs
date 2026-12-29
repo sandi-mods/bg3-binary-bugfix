@@ -23,19 +23,26 @@
 //! In character creation and level up, tooltips say when a spell recharges.
 //! The UI can also tell there which spells to choose are rituals.
 //! Level up starts with no subclass selected, so the player always chooses one.
+//! When the game crashes, a report is saved. If we may be involved, the reporter opens to show it.
 //!
 //! The `dev-tools` feature adds hotkeys and investigation tools. build.ps1 builds without it.
 #![allow(non_snake_case)] // the crate is named after the DLL it produces
 
+mod active_mods;
 mod added_texts;
 mod attack_sight;
 mod automatic_subscriptions;
 mod bad_localization;
 mod bad_script;
+mod call_stack;
 mod card_sequence;
 #[cfg(feature = "dev-tools")]
 mod card_sequence_trace;
 mod cloud_sight;
+mod crash_handler;
+#[cfg(any(test, feature = "dev-tools"))]
+mod crash_kinds;
+mod crash_report;
 mod crit_rules;
 mod damage_dealt_back;
 mod detour;
@@ -58,8 +65,11 @@ mod hidden_on_unload;
 mod ignored_surfaces;
 mod karmic_dialog_rolls;
 mod level_up_without_subclass;
+mod loaded_mods;
 mod long_inheritance;
 mod mod_path;
+mod overrides;
+mod package_file;
 mod packages;
 mod pattern;
 #[cfg(feature = "dev-tools")]
@@ -86,11 +96,12 @@ mod watch;
 #[cfg_attr(not(feature = "dev-tools"), allow(dead_code))]
 mod win;
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 static OUR_MODULE: OnceLock<usize> = OnceLock::new();
@@ -138,7 +149,12 @@ fn warn_of_missing_fixes() {
 
 fn run(module: win::Module) {
     log(module, concat!("version ", env!("CARGO_PKG_VERSION"), " loaded"));
-    let base = unsafe { win::GetModuleHandleW(std::ptr::null()) } as usize;
+    let game_exe = unsafe { win::GetModuleHandleW(std::ptr::null()) };
+    let base = game_exe as usize;
+    let crash_handler = win::module_path(module)
+        .and_then(|dll| Some(dll.parent()?.to_owned()))
+        .and_then(|folder| crash_handler::Handler::install(crash_report::Environment::new(module, game_exe, folder)));
+    log(module, if crash_handler.is_some() { "crash reports are on" } else { "crash reports could not be set up" });
     let settings_file = win::module_path(module).map(|dll| dll.with_extension("ini"));
     let (settings, messages) =
         settings_file.as_ref().map(|file| settings::Settings::read(file)).unwrap_or_default();
@@ -178,12 +194,14 @@ fn run(module: win::Module) {
     };
     // Early, because the game loads its texts early.
     let text_hook = unsafe { added_texts::Hook::install(base as *mut u8, image_size(base) as usize) };
+    startup_timing::first("the text hook is in place");
     match &text_hook {
         Some(hook) => log(module, &format!("text hook at rva 0x{:x}", hook.address() - base)),
         None => log(module, "text hook: a function was not found, nothing patched"),
     }
     let inheritance_hooks =
         unsafe { long_inheritance::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    startup_timing::first("the long inheritance hooks are in place");
     match &inheritance_hooks {
         Ok(hooks) => {
             let [file, definitions] = hooks.addresses().map(|address| address - base);
@@ -195,8 +213,13 @@ fn run(module: win::Module) {
         Some(manager) => log(module, &format!("package manager at rva 0x{:x}", manager - base)),
         None => log(module, "package manager: not found, messages do not name packages"),
     }
+    match unsafe { loaded_mods::find_client(base as *const u8, image_size(base) as usize) } {
+        Some(client) => log(module, &format!("game client at rva 0x{:x}", client - base)),
+        None => log(module, "game client: not found, crash reports list the mods in modsettings.lsx"),
+    }
     let bad_localization_hooks =
         unsafe { bad_localization::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    startup_timing::first("the bad localization hooks are in place");
     match &bad_localization_hooks {
         Some(hooks) => {
             let [file, element] = hooks.addresses().map(|address| address - base);
@@ -205,6 +228,7 @@ fn run(module: win::Module) {
         None => log(module, "bad localization hooks: a site was not found, nothing patched"),
     }
     let bad_script_hooks = unsafe { bad_script::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    startup_timing::first("the bad script hooks are in place");
     match &bad_script_hooks {
         Some(hooks) => {
             let [compile, check] = hooks.addresses().map(|address| address - base);
@@ -434,6 +458,9 @@ fn run(module: win::Module) {
     let mut ignored_items_seen = 0;
     loop {
         std::thread::sleep(Duration::from_millis(50));
+        if let Some(crash_handler) = &crash_handler {
+            crash_handler.stay_first();
+        }
 
         let queues = [
             &bad_localization::EVENTS,
@@ -661,6 +688,9 @@ fn run(module: win::Module) {
     #[cfg(feature = "dev-tools")]
     dev_tools.stop();
     std::thread::sleep(Duration::from_millis(200)); // let a hook already running finish
+    if let Some(crash_handler) = crash_handler {
+        crash_handler.remove();
+    }
     log(module, "unloading");
     unsafe { win::FreeLibraryAndExitThread(module, 0) }
 }
@@ -676,8 +706,22 @@ fn image_size(base: usize) -> u64 {
     u64::from(win::read::<u32>(base + pe_header + 24 + 56).unwrap_or(0))
 }
 
+/// The last lines of the log from this session, for crash reports.
+static SESSION_LOG: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+const SESSION_LOG_LINES: usize = 40;
+
+fn session_log() -> Vec<String> {
+    SESSION_LOG.try_lock().map(|lines| lines.iter().cloned().collect()).unwrap_or_default()
+}
+
 /// Appends a line to BinaryBugfix.log beside the DLL.
 fn log(module: win::Module, line: &str) {
+    if let Ok(mut lines) = SESSION_LOG.try_lock() {
+        if lines.len() == SESSION_LOG_LINES {
+            lines.pop_front();
+        }
+        lines.push_back(line.to_owned());
+    }
     // Kept, because asking Windows has to wait while another DLL is being loaded.
     static LOG_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     let log_path = LOG_PATH.get_or_init(|| Some(win::module_path(module)?.with_extension("log")));

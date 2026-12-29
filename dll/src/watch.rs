@@ -3,6 +3,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
+use crate::call_stack;
 use crate::win::*;
 
 pub const SLOT_COUNT: usize = 4;
@@ -83,7 +84,7 @@ unsafe fn set_debug_registers(thread_id: u32, addresses: [usize; SLOT_COUNT], co
 
 unsafe extern "system" fn on_exception(pointers: *mut ExceptionPointers) -> i32 {
     let pointers = &*pointers;
-    if *pointers.record != EXCEPTION_SINGLE_STEP {
+    if (*pointers.record).code != EXCEPTION_SINGLE_STEP {
         return CONTINUE_SEARCH;
     }
     let context = &mut *pointers.context;
@@ -91,7 +92,7 @@ unsafe extern "system" fn on_exception(pointers: *mut ExceptionPointers) -> i32 
     if hit == 0 {
         return CONTINUE_SEARCH;
     }
-    let frames = call_stack(*context);
+    let frames = nearest_callers(*context);
     for slot in 0..SLOT_COUNT {
         if hit & (1 << slot) != 0 {
             record(slot as u32, &frames);
@@ -101,27 +102,14 @@ unsafe extern "system" fn on_exception(pointers: *mut ExceptionPointers) -> i32 
     CONTINUE_EXECUTION
 }
 
-unsafe fn call_stack(mut context: Context) -> [u64; FRAMES] {
+unsafe fn nearest_callers(context: Context) -> [u64; FRAMES] {
     let mut frames = [0; FRAMES];
-    for frame in &mut frames {
-        let pc = context.get(Context::RIP);
-        if pc == 0 {
-            break;
-        }
-        *frame = pc;
-        let mut image_base = 0;
-        let function = RtlLookupFunctionEntry(pc, &mut image_base, std::ptr::null_mut());
-        if function.is_null() {
-            let stack = context.get(Context::RSP);
-            let Some(return_address) = read::<u64>(stack as usize) else { break };
-            context.set(Context::RIP, return_address);
-            context.set(Context::RSP, stack + 8);
-        } else {
-            let mut handler_data = std::ptr::null_mut();
-            let mut establisher = 0;
-            RtlVirtualUnwind(0, image_base, pc, function, &mut context, &mut handler_data, &mut establisher, std::ptr::null_mut());
-        }
-    }
+    let mut count = 0;
+    call_stack::walk(context, |address| {
+        frames[count] = address;
+        count += 1;
+        count < FRAMES
+    });
     frames
 }
 

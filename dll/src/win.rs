@@ -1,8 +1,11 @@
 //! The Win32 declarations this DLL needs.
 
 use std::ffi::{c_char, c_void, CStr, OsStr, OsString};
+use std::ops::Range;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::panic::Location;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 pub type Module = *mut c_void;
 pub type Handle = *mut c_void;
@@ -50,6 +53,7 @@ impl Context {
     pub const DR0: usize = 0x48;
     pub const DR6: usize = 0x68;
     pub const DR7: usize = 0x70;
+    pub const RAX: usize = 0x78;
     pub const RSP: usize = 0x98;
     pub const RIP: usize = 0xF8;
     pub const DEBUG_REGISTERS: u32 = 0x0010_0010;
@@ -68,9 +72,33 @@ impl Context {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ExceptionRecord {
+    pub code: u32,
+    pub flags: u32,
+    pub nested: *const ExceptionRecord,
+    pub address: usize,
+    pub parameter_count: u32,
+    pub parameters: [usize; 15],
+}
+
+#[repr(C)]
 pub struct ExceptionPointers {
-    pub record: *const u32, // the record starts with its exception code
+    pub record: *const ExceptionRecord,
     pub context: *mut Context,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct SystemTime {
+    pub year: u16,
+    pub month: u16,
+    pub day_of_week: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub milliseconds: u16,
 }
 
 pub type ExceptionHandler = unsafe extern "system" fn(*mut ExceptionPointers) -> i32;
@@ -118,11 +146,27 @@ extern "system" {
     pub fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     pub fn AddVectoredExceptionHandler(first: u32, handler: ExceptionHandler) -> *mut c_void;
     pub fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
+    /// Takes and returns the address of an `ExceptionHandler`, or 0 for none.
+    pub fn SetUnhandledExceptionFilter(handler: usize) -> usize;
+    pub fn RtlCaptureContext(context: *mut Context);
     fn CreateProcessW(
         program: *const u16, command_line: *mut u16, process_security: *const c_void, thread_security: *const c_void,
         inherit_handles: i32, flags: u32, environment: *const c_void, folder: *const u16, startup: *const StartupInfo,
         process: *mut ProcessInformation,
     ) -> i32;
+    pub fn SetEvent(event: Handle) -> i32;
+    pub fn GetLocalTime(time: *mut SystemTime);
+    pub fn GetSystemTime(time: *mut SystemTime);
+    fn K32EnumProcessModules(process: Handle, modules: *mut Module, size: u32, needed: *mut u32) -> i32;
+    #[cfg(any(test, feature = "dev-tools"))]
+    pub fn CreateThread(
+        security: *const c_void,
+        stack_size: usize,
+        start: usize,
+        parameter: usize,
+        flags: u32,
+        thread_id: *mut u32,
+    ) -> Handle;
     pub fn RtlLookupFunctionEntry(pc: u64, image_base: *mut u64, history: *mut c_void) -> *const c_void;
     pub fn RtlVirtualUnwind(
         handler_type: u32,
@@ -140,6 +184,14 @@ extern "system" {
 }
 
 #[repr(C)]
+struct WindowsVersion {
+    size: u32,
+    /// Major, minor, build and platform.
+    numbers: [u32; 4],
+    service_pack: [u16; 128],
+}
+
+#[repr(C)]
 struct StartupInfo {
     size: u32,
     unused: [usize; 12],
@@ -151,6 +203,13 @@ struct ProcessInformation {
     thread: Handle,
     process_id: u32,
     thread_id: u32,
+}
+
+/// Starts a program with a file to open, and lets it come to the front. False if it does not start.
+///
+/// Rust's own `Command` would pass on handles of the game, which could keep its files in use.
+pub fn open_with(program: &Path, file: &Path) -> bool {
+    start_with_file(program, "", file)
 }
 
 /// Opens the folder in Explorer, with the file selected.
@@ -191,6 +250,11 @@ fn start_with_file(program: &Path, option: &str, file: &Path) -> bool {
         CloseHandle(started.process);
     }
     true
+}
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetVersion(version: *mut WindowsVersion) -> i32;
 }
 
 #[link(name = "user32")]
@@ -326,10 +390,56 @@ pub fn module_path(module: Module) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(&buffer[..length])))
 }
 
+/// The exe and every DLL in the game.
+pub fn loaded_modules() -> Vec<Module> {
+    let mut modules = vec![std::ptr::null_mut(); 1024];
+    let mut bytes_needed = 0;
+    let size = std::mem::size_of_val(&modules[..]) as u32;
+    let ok = unsafe { K32EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), size, &mut bytes_needed) };
+    let count = if ok == 0 { 0 } else { bytes_needed as usize / std::mem::size_of::<Module>() };
+    modules.truncate(count);
+    modules
+}
+
+/// Major, minor and build.
+pub fn windows_version() -> (u32, u32, u32) {
+    let mut version = WindowsVersion { size: std::mem::size_of::<WindowsVersion>() as u32, numbers: [0; 4], service_pack: [0; 128] };
+    unsafe { RtlGetVersion(&mut version) };
+    let [major, minor, build, _platform] = version.numbers;
+    (major, minor, build)
+}
+
+/// Code that we changed: its place, what we last wrote there, and the source file that did so.
+#[derive(Clone)]
+pub struct WrittenCode {
+    pub address: usize,
+    pub bytes: Vec<u8>,
+    pub source: &'static str,
+}
+
+static WRITTEN_CODE: Mutex<Vec<WrittenCode>> = Mutex::new(Vec::new());
+
+pub fn written_code() -> Vec<WrittenCode> {
+    WRITTEN_CODE.try_lock().map(|written| written.clone()).unwrap_or_default() // a crash may have left it locked
+}
+
+fn remember_written_code(address: usize, bytes: &[u8], source: &'static str) {
+    let Ok(mut written) = WRITTEN_CODE.lock() else { return };
+    written.retain(|code| code.address != address);
+    written.push(WrittenCode { address, bytes: bytes.to_vec(), source });
+}
+
+/// `crit_rules` for a place in `src/crit_rules.rs`.
+fn source_name(place: &'static Location<'static>) -> &'static str {
+    let file = place.file().rsplit(['/', '\\']).next().unwrap_or_default();
+    file.strip_suffix(".rs").unwrap_or(file)
+}
+
 /// Changes executable memory, keeping the page's protection.
 ///
 /// # Safety
 /// The code must be valid for any thread running it, before, during and after.
+#[track_caller]
 pub unsafe fn write_code(address: *mut u8, bytes: &[u8]) -> bool {
     let mut previous = 0;
     if VirtualProtect(address.cast(), bytes.len(), PAGE_EXECUTE_READWRITE, &mut previous) == 0 {
@@ -340,26 +450,35 @@ pub unsafe fn write_code(address: *mut u8, bytes: &[u8]) -> bool {
     }
     VirtualProtect(address.cast(), bytes.len(), previous, &mut previous);
     FlushInstructionCache(GetCurrentProcess(), address.cast(), bytes.len());
+    remember_written_code(address as usize, bytes, source_name(Location::caller()));
     true
 }
 
+/// Where the executable copies are, and the source file that made each.
+static EXECUTABLE_COPIES: Mutex<Vec<(Range<usize>, &str)>> = Mutex::new(Vec::new());
+
 /// A new executable block holding `code`; it is never freed.
+#[track_caller]
 pub fn executable_copy(code: &[u8]) -> Option<*mut u8> {
-    executable_copy_at(0, code)
+    executable_copy_at(0, code, source_name(Location::caller()))
 }
 
 /// As `executable_copy`, but close enough to `address` for a `call` there to reach it.
+#[track_caller]
 pub fn executable_copy_near(address: usize, code: &[u8]) -> Option<*mut u8> {
     const REACH: usize = 0x7000_0000; // less than 2 GB, to leave room for the block itself
+    let source = source_name(Location::caller());
     let start = address & !(ALLOCATION_STEP - 1);
     (ALLOCATION_STEP..REACH).step_by(ALLOCATION_STEP).find_map(|distance| {
         let below = start.checked_sub(distance).filter(|&place| place != 0);
-        below.and_then(|place| executable_copy_at(place, code)).or_else(|| executable_copy_at(start + distance, code))
+        below
+            .and_then(|place| executable_copy_at(place, code, source))
+            .or_else(|| executable_copy_at(start + distance, code, source))
     })
 }
 
 /// None if there is no room at `place`. Windows chooses the place if it is 0.
-fn executable_copy_at(place: usize, code: &[u8]) -> Option<*mut u8> {
+fn executable_copy_at(place: usize, code: &[u8], source: &'static str) -> Option<*mut u8> {
     let place = place as *const c_void;
     let block = unsafe { VirtualAlloc(place, code.len(), MEM_COMMIT_AND_RESERVE, PAGE_EXECUTE_READWRITE) };
     let block = block.cast::<u8>();
@@ -367,7 +486,17 @@ fn executable_copy_at(place: usize, code: &[u8]) -> Option<*mut u8> {
         return None;
     }
     unsafe { block.copy_from_nonoverlapping(code.as_ptr(), code.len()) };
+    if let Ok(mut blocks) = EXECUTABLE_COPIES.lock() {
+        blocks.push((block as usize..block as usize + code.len(), source));
+    }
     Some(block)
+}
+
+/// The source file that made the executable copy at `address`, and the distance from its start.
+pub fn find_executable_copy(address: usize) -> Option<(&'static str, usize)> {
+    let blocks = EXECUTABLE_COPIES.try_lock().ok()?; // a crash may have left it locked
+    let (block, source) = blocks.iter().find(|(block, _)| block.contains(&address))?;
+    Some((source, address - block.start))
 }
 
 /// Reads memory that may not be mapped, returning None instead of faulting.
@@ -389,4 +518,21 @@ pub fn read_bytes(address: usize, length: usize) -> Option<Vec<u8>> {
         ReadProcessMemory(GetCurrentProcess(), address, bytes.as_mut_ptr().cast(), length, &mut copied)
     };
     (ok != 0 && copied == length).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_is_remembered_with_the_source_file_that_wrote_it() {
+        let block = executable_copy(&[0x90; 8]).unwrap();
+        assert_eq!(find_executable_copy(block as usize + 3), Some(("win", 3)));
+        for bytes in [[0xCC, 0xCC], [0xC3, 0xC3]] {
+            unsafe { write_code(block, &bytes) };
+            let written: Vec<_> = written_code().into_iter().filter(|code| code.address == block as usize).collect();
+            assert_eq!(written.len(), 1);
+            assert_eq!((written[0].source, &written[0].bytes[..]), ("win", &bytes[..]));
+        }
+    }
 }

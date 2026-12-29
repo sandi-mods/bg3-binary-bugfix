@@ -31,7 +31,7 @@ type Pick = unsafe extern "system" fn(*const u8, *const u8, *const u8) -> u32;
 
 static ORIGINAL_PICK: AtomicUsize = AtomicUsize::new(0);
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
-/// One line per distinct outcome, for the main loop to log; the hook must not do file I/O.
+/// One line per distinct change, for the main loop to log; the hook must not do file I/O.
 pub static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -51,7 +51,10 @@ unsafe extern "system" fn pick_highest_class_stat(
         .max_by_key(|&(ability, stand_in)| (modifier(ability), !stand_in));
     match highest {
         Some((ability, _)) => {
-            report(games_pick as u8, ability, std::array::from_fn(|i| modifier(i as u8)));
+            if u32::from(ability) != games_pick {
+                let (ours, games) = (ability_name(ability), ability_name(games_pick as u8));
+                log_once(format!("spellcasting stat: {ours} (game {games})"));
+            }
             u32::from(ability)
         }
         None => games_pick,
@@ -91,15 +94,6 @@ unsafe fn described_ability(descriptions: *const u8, id: *const u8) -> Option<u8
         std::mem::transmute(vtable.add(LOOK_UP).read());
     let description = look_up(descriptions, id);
     (!description.is_null()).then(|| description.add(CLASS_ABILITY).read())
-}
-
-fn report(games_pick: u8, picked: u8, modifiers: [i32; ABILITY_COUNT as usize]) {
-    log_once(format!(
-        "spellcasting stat: {} (game {}), modifiers Str..Cha {:?}",
-        ability_name(picked),
-        ability_name(games_pick),
-        &modifiers[1..],
-    ));
 }
 
 pub fn ability_name(ability: u8) -> &'static str {
@@ -246,6 +240,13 @@ mod tests {
 
         assert_eq!(pick(at, smart, WIS, &[]), WIS, "no classes");
         assert_eq!(pick(at, smart, WIS, &[(UNKNOWN, NO_SUBCLASS)]), WIS, "a class that is gone");
+
+        assert_eq!(pick(at, charming, CHA, &fighter_sorcerer), CHA, "as the game picks");
+        let mut logged = EVENTS.lock().unwrap().clone();
+        logged.retain(|line| line.starts_with("spellcasting stat"));
+        logged.sort();
+        let expected = ["Cha (game none)", "Int (game none)", "Wis (game none)"];
+        assert_eq!(logged, expected.map(|picks| format!("spellcasting stat: {picks}")), "changes only, each once");
 
         ENABLED.store(false, Ordering::Relaxed);
         assert_eq!(pick(at, smart, WIS, &fighter_sorcerer), WIS, "switched off: the game's answer");

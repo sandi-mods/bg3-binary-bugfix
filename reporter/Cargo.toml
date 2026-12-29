@@ -1,0 +1,19 @@
+[package]
+name = "binary-bugfix-reporter"
+version = "0.0.0" # released with the DLL, under its version
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "BinaryBugfixReporter"
+path = "src/main.rs"
+
+# No dependencies: the little Win32 needed is declared inline.
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
