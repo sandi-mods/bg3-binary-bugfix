@@ -22,6 +22,7 @@
 //! Any number of mods can extend the same stats entry. A popup tells when that would crash the game.
 //! In character creation and level up, tooltips say when a spell recharges.
 //! The UI can also tell there which spells to choose are rituals.
+//! Level up starts with no subclass selected, so the player always chooses one.
 //!
 //! The `dev-tools` feature adds hotkeys and investigation tools. build.ps1 builds without it.
 #![allow(non_snake_case)] // the crate is named after the DLL it produces
@@ -50,6 +51,7 @@ mod game_version;
 mod hidden_join;
 mod hidden_on_unload;
 mod ignored_surfaces;
+mod level_up_without_subclass;
 mod long_inheritance;
 mod mod_path;
 mod packages;
@@ -61,6 +63,7 @@ mod reaction_off_hand;
 mod recharge_in_spell_picker;
 mod ritual_in_spell_picker;
 mod save_dc_log;
+mod settings;
 mod sight_texts;
 mod spell_ability;
 mod startup_timing;
@@ -129,6 +132,12 @@ fn warn_of_missing_fixes() {
 fn run(module: win::Module) {
     log(module, concat!("version ", env!("CARGO_PKG_VERSION"), " loaded"));
     let base = unsafe { win::GetModuleHandleW(std::ptr::null()) } as usize;
+    let settings_file = win::module_path(module).map(|dll| dll.with_extension("ini"));
+    let (settings, messages) =
+        settings_file.as_ref().map(|file| settings::Settings::read(file)).unwrap_or_default();
+    for message in messages {
+        log(module, &message);
+    }
     startup_timing::wait_if_asked(win::module_path(module).as_deref());
     startup_timing::first("we start on the fixes");
     // First, because the game registers what the UI can see once, soon after it starts.
@@ -299,10 +308,32 @@ fn run(module: win::Module) {
         }
         None => log(module, "spell picker recharge hooks: a call was not found, nothing patched"),
     }
+    let subclass_hooks = settings.no_default_subclass.then(|| unsafe {
+        level_up_without_subclass::Hooks::install(base as *mut u8, image_size(base) as usize)
+    });
+    let subclass_hooks = match subclass_hooks {
+        None => {
+            log(module, "level up subclass hooks: turned off in the settings");
+            None
+        }
+        Some(None) => {
+            log(module, "level up subclass hooks: a call was not found, nothing patched");
+            None
+        }
+        Some(Some(hooks)) => {
+            let addresses: Vec<String> = hooks.addresses().map(|address| format!("0x{:x}", address - base)).collect();
+            log(module, &format!("level up subclass hooks at rva {}", addresses.join(", ")));
+            Some(hooks)
+        }
+    };
     startup_timing::first("every fix is in place");
     game_start::fixes_are_in_place();
     if !game_start::game_waits() {
         log(module, "the game did not wait for the fixes");
+    }
+    // After the fixes, which have to be in place before the game needs them.
+    if let Some(message) = settings_file.as_deref().and_then(settings::create_file) {
+        log(module, &message);
     }
     #[cfg(feature = "dev-tools")]
     let mut dev_tools = dev_tools::DevTools::start(module, base);
@@ -313,6 +344,7 @@ fn run(module: win::Module) {
     let mut blocked_logged = false;
     let mut left_out_surface_logged = false;
     let mut recharge_logged = false;
+    let mut subclass_logged = false;
     let mut visibility_seen = (0, 0);
     let mut popups_seen = (0, 0);
     let mut texts_added_seen = 0;
@@ -374,6 +406,11 @@ fn run(module: win::Module) {
         if !recharge_logged && recharge_in_spell_picker::HAS_FILLED_IN.load(Ordering::Relaxed) {
             log(module, "first recharge added to the tooltip of a spell at level up");
             recharge_logged = true;
+        }
+
+        if !subclass_logged && level_up_without_subclass::HAS_LEFT_EMPTY.load(Ordering::Relaxed) {
+            log(module, "first level up without a selected subclass");
+            subclass_logged = true;
         }
 
         let visibility = (
@@ -489,6 +526,9 @@ fn run(module: win::Module) {
     }
     if let Some(hook) = &recharge_hook {
         hook.remove();
+    }
+    if let Some(hooks) = &subclass_hooks {
+        hooks.remove();
     }
     #[cfg(feature = "dev-tools")]
     dev_tools.stop();

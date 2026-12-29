@@ -277,3 +277,19 @@ cannot add this, because the game does not provide the information to these scre
 `IsRitual`, which UI mods can use. Without such a mod, the screens are unchanged.
 
 **Implementation:** [dll/src/ritual_in_spell_picker.rs](dll/src/ritual_in_spell_picker.rs)
+
+### 24. No subclass is selected in advance when levelling up
+
+**Defect:** When a character reaches the level that grants a subclass, one is already selected. The level
+up screen therefore includes the features of that subclass from the start, which makes it unclear what
+the class itself grants. The panel that announces the available subclasses is not displayed, and the
+level up can be completed without choosing a subclass.
+
+**Replacement behaviour:** No subclass is selected until the player chooses one, and the level up cannot
+be completed before then. This also applies to Origin characters. If only one subclass is available, it
+remains selected. Character creation, respeccing to level 1, and automatic level ups are unaffected.
+
+**Setting:** To restore the original behaviour, set `NoDefaultSubclass = off` in `BinaryBugfix.ini`, in the
+same folder as the DLL, and restart the game. The file is created when the game starts.
+
+**Implementation:** [dll/src/level_up_without_subclass.rs](dll/src/level_up_without_subclass.rs)
