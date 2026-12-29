@@ -35,6 +35,7 @@ mod card_sequence;
 mod card_sequence_trace;
 mod cloud_sight;
 mod crit_rules;
+mod damage_dealt_back;
 mod detour;
 #[cfg(feature = "dev-tools")]
 mod dev_tools;
@@ -248,6 +249,11 @@ fn run(module: win::Module) {
         Some(fix) => log(module, &format!("new surface fix at rva 0x{:x}", fix.address() - base)),
         None => log(module, "new surface fix: the code was not found, nothing patched"),
     }
+    let damage_back_hook = unsafe { damage_dealt_back::Hook::install(base as *mut u8, image_size(base) as usize) };
+    match &damage_back_hook {
+        Some(hook) => log(module, &format!("damage dealt back hook at rva 0x{:x}", hook.address() - base)),
+        None => log(module, "damage dealt back hook: the code was not found, nothing patched"),
+    }
     let dialog_hook = unsafe { polymorph_in_dialogs::Hook::install(base as *mut u8, image_size(base) as usize) };
     match &dialog_hook {
         Some(hook) => log(module, &format!("polymorph dialog hook at rva 0x{:x}", hook.address() - base)),
@@ -374,6 +380,7 @@ fn run(module: win::Module) {
     let mut earlier_subclass_logged = false;
     let mut spellbook_logged = false;
     let mut new_surface_logged = false;
+    let mut damage_back_logged = false;
     let mut visibility_seen = (0, 0);
     let mut popups_seen = (0, 0);
     let mut texts_added_seen = 0;
@@ -435,6 +442,11 @@ fn run(module: win::Module) {
         if !new_surface_logged && surface_on_surface::HAS_KEPT.load(Ordering::Relaxed) {
             log(module, "first new surface acted at once on a character in another surface");
             new_surface_logged = true;
+        }
+
+        if !damage_back_logged && damage_dealt_back::HAS_CHANGED.load(Ordering::Relaxed) {
+            log(module, "first damage dealt back to an attacker without their attack or critical hit");
+            damage_back_logged = true;
         }
 
         if !recharge_logged && recharge_in_spell_picker::HAS_FILLED_IN.load(Ordering::Relaxed) {
@@ -582,6 +594,9 @@ fn run(module: win::Module) {
     }
     if let Some(fix) = &new_surface_fix {
         fix.remove();
+    }
+    if let Some(hook) = &damage_back_hook {
+        hook.remove();
     }
     #[cfg(feature = "dev-tools")]
     dev_tools.stop();

@@ -326,3 +326,16 @@ standing in water or blood.
 Walking from one surface into another is unchanged.
 
 **Implementation:** [dll/src/surface_on_surface.rs](dll/src/surface_on_surface.rs)
+
+### 28. Damage dealt back to an attacker does not inherit the status of the original attack
+
+**Defect:** When a passive feature or status responds to an attack by damaging the attacker, as with Armour
+of Agathys, the damage inherits the status of the original attack. It counts as an attack, so bonuses that
+require one, such as Hex, are added to it. If the original attack was a critical hit, the damage dice are
+doubled.
+
+**Replacement behaviour:** Damage dealt back to an attacker does not count as an attack or as a critical
+hit. The conditions of the feature or status can still examine the original attack. Additional damage that
+an attacker deals with their own hit is unchanged.
+
+**Implementation:** [dll/src/damage_dealt_back.rs](dll/src/damage_dealt_back.rs)
