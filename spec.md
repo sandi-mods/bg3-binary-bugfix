@@ -51,7 +51,7 @@ of sight give rise to the same modifier, it is applied once. The corresponding i
 included in all languages supported by the game, and mods may override it.
 
 **Implementation:** [dll/src/attack_sight.rs](dll/src/attack_sight.rs),
-[dll/src/sight_texts.rs](dll/src/sight_texts.rs)
+[dll/src/added_texts.rs](dll/src/added_texts.rs)
 
 ### 5. Thrown weapons apply the Finesse property
 
@@ -339,3 +339,19 @@ hit. The conditions of the feature or status can still examine the original atta
 an attacker deals with their own hit is unchanged.
 
 **Implementation:** [dll/src/damage_dealt_back.rs](dll/src/damage_dealt_back.rs)
+
+### 29. The game does not subscribe to installed mods on mod.io
+
+**Defect:** When the player is signed in to mod.io, the game subscribes to every installed mod that is
+available there, without asking. It also downloads subscribed mods that are not installed. If the player
+installs a mod manually and later deletes it, the game downloads it again.
+
+**Replacement behaviour:** The game does not subscribe to mods by itself. Subscribed mods are still
+downloaded. Existing subscriptions are not removed. The Subscribe button in the mod browser is replaced
+with a Download button, which installs a mod without subscribing to it.
+
+**Settings:** In `BinaryBugfix.ini`, `NoAutoSubscriptions = off` restores the automatic subscriptions, and
+`DownloadWithoutSubscribing = off` restores the Subscribe button.
+
+**Implementation:** [dll/src/automatic_subscriptions.rs](dll/src/automatic_subscriptions.rs),
+[dll/src/download_without_subscribing.rs](dll/src/download_without_subscribing.rs)

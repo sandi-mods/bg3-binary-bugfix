@@ -38,7 +38,7 @@ const ADD_TOO_DARK: usize = 0xf07;
 const ADD_DISADVANTAGE: usize = 0xf0e;
 const REASONS_DONE: usize = 0xfb7;
 
-// Handles of the texts that `sight_texts` adds.
+// Handles of the texts that `added_texts` adds.
 pub const CANT_SEE: &str = "h3519226eg7cfdg494egbce3gd0568fb55981\0";
 pub const TARGET_CANT_SEE_ATTACKER: &str = "h61f1bda4gaf74g4016g959eg13e299b84cae\0";
 

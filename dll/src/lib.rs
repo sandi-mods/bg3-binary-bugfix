@@ -27,7 +27,9 @@
 //! The `dev-tools` feature adds hotkeys and investigation tools. build.ps1 builds without it.
 #![allow(non_snake_case)] // the crate is named after the DLL it produces
 
+mod added_texts;
 mod attack_sight;
+mod automatic_subscriptions;
 mod bad_localization;
 mod bad_script;
 mod card_sequence;
@@ -37,6 +39,7 @@ mod cloud_sight;
 mod crit_rules;
 mod damage_dealt_back;
 mod detour;
+mod download_without_subscribing;
 #[cfg(feature = "dev-tools")]
 mod dev_tools;
 mod earlier_subclass;
@@ -66,7 +69,6 @@ mod recharge_in_spell_picker;
 mod ritual_in_spell_picker;
 mod save_dc_log;
 mod settings;
-mod sight_texts;
 mod spell_ability;
 mod spellbook_subclass;
 mod startup_timing;
@@ -154,11 +156,30 @@ fn run(module: win::Module) {
         }
         None => log(module, "spell picker ritual hooks: a function was not found, nothing patched"),
     }
+    // Before the text hook, which gives the button its new text.
+    let download_fix = settings.download_without_subscribing.then(|| unsafe {
+        download_without_subscribing::Fix::install(base as *mut u8, image_size(base) as usize)
+    });
+    let download_fix = match download_fix {
+        None => {
+            log(module, "download without subscribing: turned off in the settings");
+            None
+        }
+        Some(None) => {
+            log(module, "download without subscribing: the code was not found, nothing patched");
+            None
+        }
+        Some(Some(fix)) => {
+            let [browser, verification] = fix.addresses().map(|address| address - base);
+            log(module, &format!("download without subscribing at rva 0x{browser:x} and 0x{verification:x}"));
+            Some(fix)
+        }
+    };
     // Early, because the game loads its texts early.
-    let text_hook = unsafe { sight_texts::Hook::install(base as *mut u8, image_size(base) as usize) };
+    let text_hook = unsafe { added_texts::Hook::install(base as *mut u8, image_size(base) as usize) };
     match &text_hook {
-        Some(hook) => log(module, &format!("sight text hook at rva 0x{:x}", hook.address() - base)),
-        None => log(module, "sight text hook: a function was not found, nothing patched"),
+        Some(hook) => log(module, &format!("text hook at rva 0x{:x}", hook.address() - base)),
+        None => log(module, "text hook: a function was not found, nothing patched"),
     }
     let inheritance_hooks =
         unsafe { long_inheritance::Hooks::install(base as *mut u8, image_size(base) as usize) };
@@ -358,6 +379,24 @@ fn run(module: win::Module) {
         }
         None => log(module, "spellbook subclass hooks: the code was not found, nothing patched"),
     }
+    let subscription_fix = settings.no_auto_subscriptions.then(|| unsafe {
+        automatic_subscriptions::Fix::install(base as *mut u8, image_size(base) as usize)
+    });
+    let subscription_fix = match subscription_fix {
+        None => {
+            log(module, "automatic subscription fix: turned off in the settings");
+            None
+        }
+        Some(None) => {
+            log(module, "automatic subscription fix: the code was not found, nothing patched");
+            None
+        }
+        Some(Some(fix)) => {
+            let [first, second] = fix.addresses().map(|address| address - base);
+            log(module, &format!("automatic subscription fix at rva 0x{first:x} and 0x{second:x}"));
+            Some(fix)
+        }
+    };
     startup_timing::first("every fix is in place");
     game_start::fixes_are_in_place();
     if !game_start::game_waits() {
@@ -417,9 +456,9 @@ fn run(module: win::Module) {
             rolls_seen = rolls;
         }
 
-        let texts_added = sight_texts::TIMES_ADDED.load(Ordering::Relaxed);
+        let texts_added = added_texts::TIMES_ADDED.load(Ordering::Relaxed);
         if texts_added != texts_added_seen {
-            log(module, &format!("sight texts offered to the game {texts_added} times"));
+            log(module, &format!("our texts offered to the game {texts_added} times"));
             texts_added_seen = texts_added;
         }
 
@@ -591,6 +630,12 @@ fn run(module: win::Module) {
     }
     if let Some(hooks) = &spellbook_hooks {
         hooks.remove();
+    }
+    if let Some(fix) = &subscription_fix {
+        fix.remove();
+    }
+    if let Some(fix) = &download_fix {
+        fix.remove();
     }
     if let Some(fix) = &new_surface_fix {
         fix.remove();

@@ -111,6 +111,15 @@ impl Detour {
         win::write_code(address, &patch).then_some(Self { function: address, replaced })
     }
 
+    /// Writes `bytes` over the code.
+    ///
+    /// # Safety
+    /// The code must still be valid with the new bytes, for a thread that is about to run it too.
+    pub unsafe fn overwrite(address: *mut u8, bytes: &[u8]) -> Option<Self> {
+        let replaced = std::slice::from_raw_parts(address, bytes.len()).to_vec();
+        win::write_code(address, bytes).then_some(Self { function: address, replaced })
+    }
+
     /// Changes where one `call` instruction goes. Other mods can still hook the function it called.
     /// `before_jump` is code to run before going to `replacement`.
     ///

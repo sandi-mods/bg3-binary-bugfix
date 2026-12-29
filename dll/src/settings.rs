@@ -14,16 +14,24 @@ const NEW_FILE: &str = "\
 
 ; No subclass is selected by default when levelling up. Default: on
 ; NoDefaultSubclass = on
+
+; Stop the game from automatically subscribing to installed mods found on mod.io. Default: on
+; NoAutoSubscriptions = on
+
+; Don't subscribe to mods when downloading them from the in-game mod browser. Default: on
+; DownloadWithoutSubscribing = on
 ";
 
 #[derive(Debug, PartialEq)]
 pub struct Settings {
     pub no_default_subclass: bool,
+    pub no_auto_subscriptions: bool,
+    pub download_without_subscribing: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { no_default_subclass: true }
+        Self { no_default_subclass: true, no_auto_subscriptions: true, download_without_subscribing: true }
     }
 }
 
@@ -57,6 +65,8 @@ impl Settings {
         let (name, value) = line.split_once('=').ok_or("no \"=\"")?;
         let setting = match name.trim().to_ascii_lowercase().as_str() {
             "nodefaultsubclass" => &mut self.no_default_subclass,
+            "noautosubscriptions" => &mut self.no_auto_subscriptions,
+            "downloadwithoutsubscribing" => &mut self.download_without_subscribing,
             _ => return Err("unknown name"),
         };
         *setting = match value.trim().to_ascii_lowercase().as_str() {
@@ -83,7 +93,8 @@ pub fn create_file(file: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    const ALL_ON: Settings = Settings { no_default_subclass: true };
+    const ALL_ON: Settings =
+        Settings { no_default_subclass: true, no_auto_subscriptions: true, download_without_subscribing: true };
 
     fn is_on(contents: &str) -> bool {
         Settings::parse(contents).0.no_default_subclass
@@ -99,6 +110,14 @@ mod tests {
         for value in ["1", "true", "True", "on", "On", "yes", "Yes"] {
             assert!(is_on(&format!("NoDefaultSubclass = 0\nNoDefaultSubclass = {value}")), "{value}");
         }
+    }
+
+    #[test]
+    fn each_setting_has_its_own_name() {
+        let off = |name: &str| Settings::parse(&format!("{name} = off")).0;
+        assert_eq!(off("NoDefaultSubclass"), Settings { no_default_subclass: false, ..ALL_ON });
+        assert_eq!(off("NoAutoSubscriptions"), Settings { no_auto_subscriptions: false, ..ALL_ON });
+        assert_eq!(off("DownloadWithoutSubscribing"), Settings { download_without_subscribing: false, ..ALL_ON });
     }
 
     #[test]
@@ -122,7 +141,7 @@ mod tests {
     fn the_new_file_shows_the_defaults_and_changes_nothing() {
         assert_eq!(Settings::parse(NEW_FILE), (Settings::default(), Vec::new()));
         let setting_lines: Vec<_> = NEW_FILE.lines().filter(|line| line.contains('=')).collect();
-        assert_eq!(setting_lines.len(), 1);
+        assert_eq!(setting_lines.len(), 3);
         for line in setting_lines {
             let without_semicolon = line.trim_start_matches("; ");
             let expected = vec![format!("setting: {without_semicolon}")];

@@ -1,10 +1,13 @@
-//! The texts that `attack_sight` shows, in the player's language.
+//! The texts that `attack_sight` shows, and the one that `download_without_subscribing` changes, in the
+//! player's language.
 //!
 //! When the game has loaded the texts of the player's language, we add ours. A mod can still replace
-//! them: we never replace a text that is already there, and the game replaces ours if it loads another.
+//! those of `attack_sight`: we leave a text that is already there, and the game replaces ours if it loads
+//! another. The changed text is one of the game's own, so that one we do replace.
 
 use crate::attack_sight::{CANT_SEE, TARGET_CANT_SEE_ATTACKER};
 use crate::detour::{call_target, only_match, Detour};
+use crate::download_without_subscribing;
 use crate::game_string::GameString;
 use crate::win;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,6 +68,7 @@ const REPOSITORY_IS_LOADED: usize = 0xFC;
 
 /// Leaves a text that is already there alone.
 const KEEP_EXISTING: u32 = 0;
+const REPLACE_EXISTING: u32 = 4;
 
 type LoadFolder = unsafe extern "system" fn(usize, *const GameString, bool, bool) -> bool;
 type MakeHandle = unsafe extern "system" fn(table: usize, made: *mut u32, text: *const TextView) -> *mut u32;
@@ -115,18 +119,25 @@ struct Engine {
 impl Engine {
     unsafe fn add(&self, repository: usize, language: &str) {
         for (handle, text) in texts_in(language) {
-            let table = (self.string_table as *const usize).read_volatile() + STRING_TABLE_HANDLES;
-            let make_handle: MakeHandle = std::mem::transmute(self.make_handle);
-            let mut string_id = u32::MAX;
-            make_handle(table, &mut string_id, &TextView::new(handle));
-
-            let add_text: AddText = std::mem::transmute(self.add_text);
-            let mut handle = TextHandle { string_id, version: 1, unknown: u32::MAX };
-            let mut added = TextHandle { string_id: u32::MAX, version: 0, unknown: u32::MAX };
-            let texts = ((repository + REPOSITORY_TEXTS) as *const usize).read();
-            add_text(repository, &mut added, &mut handle, &mut TextView::new(text), texts, KEEP_EXISTING);
+            self.add_text(repository, handle, text, KEEP_EXISTING);
+        }
+        if let Some((handle, text)) = download_without_subscribing::button_text(language) {
+            self.add_text(repository, handle, text, REPLACE_EXISTING);
         }
         TIMES_ADDED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    unsafe fn add_text(&self, repository: usize, handle: &str, text: &str, flags: u32) {
+        let table = (self.string_table as *const usize).read_volatile() + STRING_TABLE_HANDLES;
+        let make_handle: MakeHandle = std::mem::transmute(self.make_handle);
+        let mut string_id = u32::MAX;
+        make_handle(table, &mut string_id, &TextView::new(handle));
+
+        let add_text: AddText = std::mem::transmute(self.add_text);
+        let mut handle = TextHandle { string_id, version: 1, unknown: u32::MAX };
+        let mut added = TextHandle { string_id: u32::MAX, version: 0, unknown: u32::MAX };
+        let texts = ((repository + REPOSITORY_TEXTS) as *const usize).read();
+        add_text(repository, &mut added, &mut handle, &mut TextView::new(text), texts, flags);
     }
 }
 
@@ -280,6 +291,7 @@ mod tests {
 
     const CANT_SEE_HANDLE: &str = "h3519226eg7cfdg494egbce3gd0568fb55981";
     const TARGET_CANT_SEE_HANDLE: &str = "h61f1bda4gaf74g4016g959eg13e299b84cae";
+    const SUBSCRIBE_HANDLE: &str = "h143b56a0g1c2eg4522g83abg5e2d25798282";
     const TEXTS: usize = 0x7E87;
 
     static HANDLES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -306,9 +318,10 @@ mod tests {
         texts: usize,
         flags: u32,
     ) -> *mut TextHandle {
-        assert_eq!((texts, flags, (*handle).version), (TEXTS, 0, 1));
+        assert_eq!((texts, (*handle).version), (TEXTS, 1));
         assert_eq!(text as usize % 16, 0);
         let handle = HANDLES.lock().unwrap()[(*handle).string_id as usize].clone();
+        assert_eq!(flags, if handle == SUBSCRIBE_HANDLE { 4 } else { 0 }, "{handle}");
         ADDED.lock().unwrap().push((handle, read(text)));
         added
     }
@@ -317,7 +330,7 @@ mod tests {
         let added = std::mem::take(&mut *ADDED.lock().unwrap());
         if !added.is_empty() {
             let handles: Vec<&str> = added.iter().map(|(handle, _)| handle.as_str()).collect();
-            assert_eq!(handles, [CANT_SEE_HANDLE, TARGET_CANT_SEE_HANDLE]);
+            assert_eq!(handles, [CANT_SEE_HANDLE, TARGET_CANT_SEE_HANDLE, SUBSCRIBE_HANDLE][..handles.len()]);
         }
         added.into_iter().map(|(_, text)| text).collect()
     }
@@ -374,6 +387,11 @@ mod tests {
         assert_eq!(after_loading("Mods/Some Mod/Localization/German", false, true), GERMAN);
         assert_eq!(after_loading("Data/Localization/Czech", false, false), ENGLISH, "a language we do not have");
         assert!(after_loading("Data/Text/French", false, false).is_empty(), "not a language folder");
+
+        download_without_subscribing::set_installed(true);
+        let with_button = [FRENCH[0], FRENCH[1], "Télécharger"];
+        assert_eq!(after_loading("Data/Localization/French", false, false), with_button);
+        download_without_subscribing::set_installed(false);
 
         hook.remove();
         assert!(after_loading("Data/Localization/French", false, false).is_empty());
