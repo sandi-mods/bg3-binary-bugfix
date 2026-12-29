@@ -6,16 +6,22 @@
 //! step, and a popup tells the player, since others can only use the same mods with a fix like this one.
 //!
 //! The approach is that of BG3 Stats Fix by Alyciazsa (MIT), <https://github.com/Alyciazsa/BG3-Stats-Fix>.
-//! Like it, we only redirect the call, so Script Extender can still hook the function. If that mod has
-//! already redirected it, we leave everything to it.
+//! Like it, we only redirect the call, so Script Extender can still hook the function.
+//!
+//! BG3 Stats Fix and FasterStartupAndLoading redirect the same call when they are loaded, but only if nobody
+//! else has. So we do it later, when the game loads its first stats file, and call what we find there.
 
 use crate::detour::{call_target, only_match, Detour};
 use crate::game_string::GameString;
 use crate::mod_path::stats_mod_folder;
+use crate::task_dialog::{self, TaskDialog};
 use crate::win;
 use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 /// The end of loading stats: reading all definitions, another step, and the check of the stack cookie.
 const READ_DEFINITIONS_SITE: &str =
@@ -31,6 +37,7 @@ const PASS_PATH: [u8; 3] = [0x48, 0x8B, 0xD6];
 
 /// How the function that reads the definitions gets their list. It has to match `LIST` and `LIST_LENGTH`.
 const USE_LIST: &str = "48 8B F1 48 8B 99 D8 03 00 00 48 85 DB 0F 84 ?? ?? 00 00 48 63 81 E4 03 00 00";
+#[cfg(test)]
 const USE_LIST_WITHIN: usize = 0x40;
 const LIST: usize = 0x3D8;
 const LIST_LENGTH: usize = 0x3E4;
@@ -42,20 +49,68 @@ const STACK_PER_DEFINITION: usize = 0x2_8000;
 /// More than the whole stack that the game reads the other entries with.
 const STACK_FOR_THE_REST: usize = 0x20_0000;
 
-const POPUP_TITLE: &str = "Stats Inheritance Limit Exceeded (reported by Binary Bugfix)";
-const ENTRIES_IN_POPUP: usize = 3;
+const POPUP_TITLE: &str = "Long inheritance chain detected (reported by Binary Bugfix)";
+const POPUP_TEXT: &str = "The active mods modify an entry more times than the base game can handle.\n\n\
+    Binary Bugfix is solving this and your game is fine to continue!\n\n\
+    We're just letting you know because this mod list will crash if someone tries to use\n\
+    it without Binary Bugfix or another fixer.\n\n\
+    To hide this message in future, set 'ShowLongInheritanceWarning = off' in\n\
+    Baldurs Gate 3/bin/NativeMods/BinaryBugfix.ini";
+const SETTINGS_FOLDER_LINK: &str = "   <a href=\"folder\">Show in folder</a>";
+const POPUP_BUTTON: &str = "Continue to game";
 
 type ReadDefinitions = unsafe extern "system" fn(stats: usize) -> bool;
 type CollectFile = unsafe extern "system" fn(stats: usize, unused: usize, file: usize) -> i32;
 
 static READ_DEFINITIONS: AtomicUsize = AtomicUsize::new(0);
 static COLLECT_FILE: AtomicUsize = AtomicUsize::new(0);
+static READ_CALL: Mutex<Option<ReadCall>> = Mutex::new(None);
 static SOURCES: Mutex<Option<Sources>> = Mutex::new(None);
-static LAST_POPUP: Mutex<String> = Mutex::new(String::new());
+/// The long chains that the player was last told about.
+static LAST_WARNED_OF: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static POPUPS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 /// The player's setting. The log says the same either way.
 pub static SHOW_WARNING: AtomicBool = AtomicBool::new(true);
+/// Where the player can change that setting.
+pub static SETTINGS_FILE: OnceLock<PathBuf> = OnceLock::new();
 /// Lines for the log, written by the DLL's own thread.
 pub static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The game's call that reads all definitions.
+struct ReadCall {
+    address: usize,
+    game: Range<usize>,
+    state: ReadCallState,
+}
+
+enum ReadCallState {
+    Untouched,
+    Redirected(Detour),
+    Failed,
+}
+
+impl ReadCall {
+    /// Only the first time, on the thread that makes the call later.
+    unsafe fn redirect(&mut self) {
+        if !matches!(self.state, ReadCallState::Untouched) {
+            return;
+        }
+        self.state = ReadCallState::Failed;
+        let call = self.address as *mut u8;
+        let Some(target) = call_target(call) else {
+            add_event("the call that reads the stats is not there any more, nothing patched".to_owned());
+            return;
+        };
+        READ_DEFINITIONS.store(target, Ordering::Release);
+        match Detour::redirect_call(call, &[], read_definitions as ReadDefinitions as usize) {
+            Some(detour) => self.state = ReadCallState::Redirected(detour),
+            None => add_event("the call that reads the stats could not be redirected".to_owned()),
+        }
+        if !self.game.contains(&target) {
+            add_event("another mod also changes how the stats are read, both are used".to_owned());
+        }
+    }
+}
 
 /// The text of one `new entry`, as the game collects it before it reads any.
 #[repr(C)]
@@ -174,6 +229,11 @@ unsafe fn find_chains(definitions: &[*const Definition], sources: &Sources) -> V
 
 unsafe extern "system" fn collect_file(stats: usize, path: *const GameString, file: usize) -> i32 {
     crate::startup_timing::first("the game reads a stats file");
+    if let Ok(mut read_call) = READ_CALL.lock() {
+        if let Some(read_call) = read_call.as_mut() {
+            read_call.redirect();
+        }
+    }
     let original: CollectFile = std::mem::transmute(COLLECT_FILE.load(Ordering::Acquire));
     let result = original(stats, 0, file);
     let path = path.as_ref().and_then(|path| path.as_str()).unwrap_or("(unknown file)");
@@ -196,9 +256,11 @@ unsafe extern "system" fn read_definitions(stats: usize) -> bool {
     }
 
     chains.retain(|chain| chain.length() >= DANGEROUS_LENGTH);
-    for chain in &chains {
-        let Chain { entry, .. } = chain;
-        add_event(format!("too long for the game: \"{entry}\", {} definitions: {}", chain.length(), chain.mod_list()));
+    let describe =
+        |chain: &Chain| format!("\"{}\", {} definitions: {}", chain.entry, chain.length(), chain.mod_list());
+    let long_chains: Vec<_> = chains.iter().map(describe).collect();
+    for chain in &long_chains {
+        add_event(format!("too long for the game: {chain}"));
     }
     let stack_size = STACK_FOR_THE_REST + longest * STACK_PER_DEFINITION;
     let mut result = false;
@@ -208,7 +270,7 @@ unsafe extern "system" fn read_definitions(stats: usize) -> bool {
     }
     add_event(format!("stats read with a stack of {stack_size:#x} bytes"));
     if SHOW_WARNING.load(Ordering::Relaxed) {
-        show_popup(&explanation(&chains));
+        warn_of(long_chains);
     }
     result
 }
@@ -220,35 +282,48 @@ fn add_event(event: String) {
 }
 
 /// The game can load the same stats again, which is no news to the player.
-fn show_popup(text: &str) {
-    let is_new = LAST_POPUP.lock().is_ok_and(|mut last| std::mem::replace(&mut *last, text.to_owned()) != text);
-    if is_new && !cfg!(test) {
-        win::show_warning(POPUP_TITLE, text);
+fn warn_of(long_chains: Vec<String>) {
+    let Ok(mut last) = LAST_WARNED_OF.lock() else { return };
+    if *last == long_chains {
+        return;
+    }
+    *last = long_chains;
+    drop(last);
+    if !cfg!(test) {
+        let popup = std::thread::spawn(show_popup); // the game goes on loading
+        POPUPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(popup);
     }
 }
 
-fn explanation(chains: &[Chain]) -> String {
-    let describe =
-        |chain: &Chain| format!("Entry: {}\nDefined {} times by: {}\n", chain.entry, chain.length(), chain.mod_list());
-    let entries: Vec<_> = chains.iter().take(ENTRIES_IN_POPUP).map(describe).collect();
-    let more = match chains.len().saturating_sub(ENTRIES_IN_POPUP) {
-        0 => String::new(),
-        count => format!("\nEntries not shown: {count}. BinaryBugfix.log lists all of them.\n"),
+/// For before the DLL unloads, as the popups run its code.
+pub fn wait_until_popups_are_closed() {
+    let popups = std::mem::take(&mut *POPUPS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    for popup in popups {
+        let _ = popup.join();
+    }
+}
+
+fn show_popup() {
+    let popup = TaskDialog {
+        title: POPUP_TITLE,
+        text: &format!("{POPUP_TEXT}{SETTINGS_FOLDER_LINK}"),
+        icon: task_dialog::INFORMATION_ICON,
+        button: Some(POPUP_BUTTON),
+        on_link: &|window, _| {
+            win::stop_staying_on_top(window); // or it could cover the folder
+            if let Some(file) = SETTINGS_FILE.get() {
+                win::show_in_folder(file);
+            }
+        },
     };
-    format!(
-        "The active mods extend the same stats entry more times than the game supports. This normally \
-        crashes the game while loading. Binary Bugfix has prevented the crash, and the entry works as \
-        intended.\n\n\
-        {}{more}\n\
-        Other players who use these mods together, for example in multiplayer or from a shared mod list, \
-        also need Binary Bugfix or BG3 Stats Fix.",
-        entries.join("\n")
-    )
+    if !popup.show() {
+        win::show_information(POPUP_TITLE, POPUP_TEXT);
+    }
 }
 
 pub struct Hooks {
     collect_file: Detour,
-    read_definitions: Detour,
+    read_call: usize,
 }
 
 impl Hooks {
@@ -263,36 +338,32 @@ impl Hooks {
         let site = |pattern| only_match(code, pattern).ok_or(NOT_FOUND);
         let read_call = image.add(site(READ_DEFINITIONS_SITE)? + READ_DEFINITIONS_CALL);
         let collect_call = image.add(site(COLLECT_FILE_SITE)? + COLLECT_FILE_CALL);
-        let read_target = call_target(read_call).ok_or(NOT_FOUND)?;
         let collect_target = call_target(collect_call).ok_or(NOT_FOUND)?;
+        site(USE_LIST)?;
 
-        let offset_in_game = |target: usize| target.checked_sub(image as usize).filter(|&offset| offset < length);
-        let (Some(read_offset), Some(_)) = (offset_in_game(read_target), offset_in_game(collect_target)) else {
-            return Err("another mod has already redirected the call");
-        };
-        let start = code.get(read_offset..read_offset + USE_LIST_WITHIN).ok_or(NOT_FOUND)?;
-        only_match(start, USE_LIST).ok_or(NOT_FOUND)?;
-
-        READ_DEFINITIONS.store(read_target, Ordering::Release);
+        let game = image as usize..image as usize + length;
+        if !game.contains(&collect_target) {
+            return Err("another mod has already redirected a call");
+        }
+        let read_call = read_call as usize;
+        *READ_CALL.lock().map_err(|_| NOT_PATCHED)? =
+            Some(ReadCall { address: read_call, game, state: ReadCallState::Untouched });
         COLLECT_FILE.store(collect_target, Ordering::Release);
         let collect_file =
             Detour::redirect_call(collect_call, &PASS_PATH, collect_file as *const () as usize).ok_or(NOT_PATCHED)?;
-        let Some(read_definitions) =
-            Detour::redirect_call(read_call, &[], read_definitions as ReadDefinitions as usize)
-        else {
-            collect_file.remove();
-            return Err(NOT_PATCHED);
-        };
-        Ok(Self { collect_file, read_definitions })
+        Ok(Self { collect_file, read_call })
     }
 
     pub fn addresses(&self) -> [usize; 2] {
-        [self.collect_file.address(), self.read_definitions.address()]
+        [self.collect_file.address(), self.read_call]
     }
 
     pub fn remove(&self) {
-        self.read_definitions.remove();
         self.collect_file.remove();
+        let read_call = READ_CALL.lock().ok().and_then(|mut read_call| read_call.take());
+        if let Some(ReadCall { state: ReadCallState::Redirected(detour), .. }) = read_call {
+            detour.remove();
+        }
     }
 }
 
@@ -467,6 +538,49 @@ mod tests {
         unsafe { load(image, stand_in, &files) }
     }
 
+    static OTHER_MOD_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static OTHER_MOD_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "system" fn read_by_another_mod(stats: usize) -> bool {
+        OTHER_MOD_RUNS.fetch_add(1, Ordering::Relaxed);
+        std::mem::transmute::<usize, ReadDefinitions>(OTHER_MOD_CALLS.load(Ordering::Relaxed))(stats)
+    }
+
+    /// Like other mods, it gives up if the call does not go to the game's function any more.
+    fn redirect_by_another_mod(image: *mut u8, stand_in: &StandIn) -> Detour {
+        unsafe {
+            let call = image.add(stand_in.read_call);
+            assert_eq!(std::slice::from_raw_parts(call, 5), &stand_in.code[stand_in.read_call..][..5]);
+            OTHER_MOD_CALLS.store(call_target(call).unwrap(), Ordering::Relaxed);
+            Detour::redirect_call(call, &[], read_by_another_mod as ReadDefinitions as usize).unwrap()
+        }
+    }
+
+    fn another_mod_can_redirect_the_same_call(theirs_first: bool) {
+        let stand_in = stand_in();
+        let image = win::executable_copy(&stand_in.code).unwrap();
+        let install =
+            || unsafe { Hooks::install(image, stand_in.code.len()) }.unwrap_or_else(|error| panic!("{error}"));
+        let (hooks, other_mod) = if theirs_first {
+            let other_mod = redirect_by_another_mod(image, &stand_in);
+            (install(), other_mod)
+        } else {
+            let hooks = install();
+            (hooks, redirect_by_another_mod(image, &stand_in))
+        };
+        OTHER_MOD_RUNS.store(0, Ordering::Relaxed);
+        for runs in 1..=2 {
+            assert_eq!(load_extended(image, &stand_in, 9), (10, false));
+            assert_eq!(OTHER_MOD_RUNS.load(Ordering::Relaxed), runs);
+        }
+        let around = "another mod also changes how the stats are read, both are used";
+        assert_eq!(events().iter().filter(|event| *event == around).count(), 1);
+
+        hooks.remove();
+        other_mod.remove();
+        assert_eq!(unsafe { std::slice::from_raw_parts(image, stand_in.code.len()) }, stand_in.code);
+    }
+
     fn many_mods_can_extend_the_same_entry() {
         let stand_in = stand_in();
         let image = win::executable_copy(&stand_in.code).unwrap();
@@ -476,15 +590,15 @@ mod tests {
         assert_eq!(load_extended(image, &stand_in, 5), (6, false));
         assert_eq!(events(), ["longest stats inheritance: \"Sword\", 6 definitions"]);
 
-        let last_popup = || LAST_POPUP.lock().unwrap().clone();
+        let warned_of = || LAST_WARNED_OF.lock().unwrap().clone();
         SHOW_WARNING.store(false, Ordering::Relaxed);
         assert_eq!(load_extended(image, &stand_in, 6), (7, false));
-        assert_eq!((last_popup().as_str(), events().len()), ("", 3), "the log without the message");
+        assert_eq!((warned_of().len(), events().len()), (0, 3), "the log without the message");
 
         SHOW_WARNING.store(true, Ordering::Relaxed);
         assert_eq!(load_extended(image, &stand_in, 6), (7, false));
-        assert!(last_popup().contains("Entry: Sword\n"));
         let mods = "Shared, Mod 1, Mod 2, Mod 3, Mod 4, Mod 5, Mod 6";
+        assert_eq!(warned_of(), [format!("\"Sword\", 7 definitions: {mods}")]);
         assert_eq!(
             events(),
             [
@@ -500,22 +614,29 @@ mod tests {
         assert_eq!(unsafe { std::slice::from_raw_parts(image, stand_in.code.len()) }, stand_in.code);
     }
 
-    // One test, because the hooks are process wide. The thread has as much stack as the game's.
-    #[test]
-    fn many_mods_can_extend_the_same_entry_with_the_stack_of_the_game() {
-        let thread = std::thread::Builder::new().stack_size(GAME_STACK);
-        thread.spawn(many_mods_can_extend_the_same_entry).unwrap().join().unwrap();
+    /// The hooks are process wide.
+    static HOOKS_IN_USE: Mutex<()> = Mutex::new(());
+
+    fn with_the_stack_of_the_game(test: impl FnOnce() + Send + 'static) {
+        let _in_use = HOOKS_IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        events();
+        LAST_WARNED_OF.lock().unwrap().clear();
+        std::thread::Builder::new().stack_size(GAME_STACK).spawn(test).unwrap().join().unwrap();
     }
 
     #[test]
-    fn a_call_that_another_mod_redirected_is_left_alone() {
-        let mut stand_in = stand_in();
-        let outside = stand_in.code.len() + 0x100;
-        aim(&mut stand_in.code, stand_in.read_call, outside);
-        let image = win::executable_copy(&stand_in.code).unwrap();
-        let error = unsafe { Hooks::install(image, stand_in.code.len()) }.err();
-        assert_eq!(error, Some("another mod has already redirected the call"));
-        assert_eq!(unsafe { std::slice::from_raw_parts(image, stand_in.code.len()) }, stand_in.code);
+    fn many_mods_can_extend_the_same_entry_with_the_stack_of_the_game() {
+        with_the_stack_of_the_game(many_mods_can_extend_the_same_entry);
+    }
+
+    #[test]
+    fn another_mod_can_redirect_the_same_call_before_us() {
+        with_the_stack_of_the_game(|| another_mod_can_redirect_the_same_call(true));
+    }
+
+    #[test]
+    fn another_mod_can_redirect_the_same_call_after_us() {
+        with_the_stack_of_the_game(|| another_mod_can_redirect_the_same_call(false));
     }
 
     #[test]
@@ -544,21 +665,23 @@ mod tests {
     }
 
     #[test]
-    fn the_popup_names_entries_and_mods() {
-        let chain = |entry: &str| Chain {
-            entry: entry.to_owned(),
-            mods: ["Shared", "A", "A", "B"].map(str::to_owned).to_vec(),
-        };
-        let text = explanation(&[chain("Sword")]);
-        assert!(text.contains("\n\nEntry: Sword\nDefined 4 times by: Shared, A, B\n\nOther players"), "{text}");
-        let text = explanation(&["1", "2", "3", "4", "5"].map(chain));
-        assert!(text.contains("Entry: 3\n") && !text.contains("Entry: 4\n"), "{text}");
-        assert!(text.contains("\n\nEntries not shown: 2. "), "{text}");
+    #[ignore = "opens a window; run with SHOW_MESSAGE_ABOUT set"]
+    fn show_the_message() {
+        if std::env::var_os("SHOW_MESSAGE_ABOUT").is_some() {
+            show_popup();
+        }
+    }
+
+    #[test]
+    fn a_mod_that_defines_an_entry_twice_is_named_once() {
+        let mods = ["Shared", "A", "A", "B"].map(str::to_owned).to_vec();
+        assert_eq!(Chain { entry: "Sword".to_owned(), mods }.mod_list(), "Shared, A, B");
     }
 
     #[test]
     #[ignore = "needs the installed game; run with BG3_EXE set"]
     fn the_calls_in_the_game_exe_are_the_ones_we_read() {
+        let _in_use = HOOKS_IN_USE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let game = GameExe::open();
         let mut image = game.image();
         let original = image.clone();
@@ -568,9 +691,10 @@ mod tests {
         let rva = |rva| game.rva(rva) as usize;
         let calls = [Rva { dx11: 0xeda224, vulkan: 0xedb294 }, Rva { dx11: 0xedaa11, vulkan: 0xedba81 }].map(rva);
         assert_eq!(hooks.addresses().map(|address| address - base), calls);
-        let read = READ_DEFINITIONS.load(Ordering::Relaxed) - base;
+        let read = unsafe { call_target(hooks.read_call as *const u8) }.unwrap() - base;
         let collect = COLLECT_FILE.load(Ordering::Relaxed) - base;
-        assert_eq!(read, rva(Rva { dx11: 0xedd840, vulkan: 0xede8b0 }));
+        assert_eq!(read, rva(Rva { dx11: 0xedd840, vulkan: 0xede8b0 }), "not redirected yet");
+        assert!(only_match(&image[read..read + USE_LIST_WITHIN], USE_LIST).is_some());
         assert_eq!(collect, rva(Rva { dx11: 0xedd1e0, vulkan: 0xede250 }));
         hooks.remove();
         assert!(image == original);

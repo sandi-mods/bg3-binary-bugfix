@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Where `ls::FileManager` starts to go through the packages of `ls::PackedFileManager`, in order.
+/// It ends before the loop, which FasterStartupAndLoading changes.
 const FIND_PACKAGE_SITE: &str = "48 8B 35 ?? ?? ?? ?? 49 8B CF 41 83 7F 14 10 72 03 49 8B 0F 41 8B 47 10 \
-    48 89 4D A7 89 45 AF 48 8D BE 90 00 00 00 48 89 7D BF 48 8B CF E8 ?? ?? ?? ?? 90 \
-    48 8B 5E 10 8B 46 1C 48 8D 34 C3";
+    48 89 4D A7 89 45 AF 48 8D BE 90 00 00 00 48 89 7D BF 48 8B CF E8 ?? ?? ?? ?? 90";
 
 /// Where `ls::PackedFile::OpenFile` looks up the file's entry in the package's table of contents.
 const FIND_ENTRY_SITE: &str = "48 8B 49 40 48 85 C9 0F 84 ?? ?? ?? ?? 45 33 C9 41 B0 01 48 8B D7 E8";
@@ -173,7 +173,10 @@ mod tests {
     #[ignore = "needs the installed game; run with BG3_EXE set"]
     fn the_functions_in_the_game_exe_are_the_ones_we_read() {
         let game = GameExe::open();
-        let image = game.image();
+        let mut image = game.image();
+        // FasterStartupAndLoading changes the loop over the packages.
+        let loop_start = game.rva(Rva { dx11: 0x415b65f, vulkan: 0x4191b7f }) as usize;
+        image[loop_start..loop_start + 11].fill(0x90);
         let find_package = only_match(&image, FIND_PACKAGE_SITE).unwrap();
         assert_eq!(find_package, game.rva(Rva { dx11: 0x415b62c, vulkan: 0x4191b4c }) as usize);
         let find_entry = unsafe { image.as_ptr().add(only_match(&image, FIND_ENTRY_SITE).unwrap() + FIND_ENTRY_CALL) };

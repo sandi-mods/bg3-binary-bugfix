@@ -24,7 +24,7 @@ const ALLOCATION_STEP: usize = 0x1_0000;
 const FIBER_FLAG_FLOAT_SWITCH: u32 = 1;
 const FIBER_COMMITTED: usize = 0x4_0000;
 const MB_ICONERROR: u32 = 0x10;
-const MB_ICONWARNING: u32 = 0x30;
+const MB_ICONINFORMATION: u32 = 0x40;
 const MB_SETFOREGROUND: u32 = 0x1_0000;
 const MB_TOPMOST: u32 = 0x4_0000;
 const HWND_TOPMOST: isize = -1;
@@ -326,8 +326,8 @@ pub fn show_error(title: &str, text: &str) {
 }
 
 /// As `show_error`, for something that the game survives.
-pub fn show_warning(title: &str, text: &str) {
-    show_message(title, text, MB_ICONWARNING);
+pub fn show_information(title: &str, text: &str) {
+    show_message(title, text, MB_ICONINFORMATION);
 }
 
 fn show_message(title: &str, text: &str, icon: u32) {

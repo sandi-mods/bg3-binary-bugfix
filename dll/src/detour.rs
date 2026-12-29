@@ -58,6 +58,9 @@ pub struct Detour {
     replaced: Vec<u8>,
 }
 
+/// The address is one of the game's code, which is the same in every thread.
+unsafe impl Send for Detour {}
+
 impl Detour {
     /// None unless `site` occurs exactly once and can be patched. `original` receives the address
     /// that runs the unhooked function. `stolen` is the length of the whole, position independent

@@ -90,6 +90,7 @@ mod status_prototype;
 #[cfg_attr(not(feature = "dev-tools"), allow(dead_code))]
 mod symbols;
 mod take_all;
+mod task_dialog;
 mod undefined_resources;
 #[cfg(feature = "dev-tools")]
 mod watch;
@@ -200,6 +201,9 @@ fn run(module: win::Module) {
         None => log(module, "text hook: a function was not found, nothing patched"),
     }
     long_inheritance::SHOW_WARNING.store(settings.show_long_inheritance_warning, Ordering::Relaxed);
+    if let Some(file) = &settings_file {
+        let _ = long_inheritance::SETTINGS_FILE.set(file.clone());
+    }
     let inheritance_hooks =
         unsafe { long_inheritance::Hooks::install(base as *mut u8, image_size(base) as usize) };
     startup_timing::first("the long inheritance hooks are in place");
@@ -692,6 +696,7 @@ fn run(module: win::Module) {
     if let Some(crash_handler) = crash_handler {
         crash_handler.remove();
     }
+    long_inheritance::wait_until_popups_are_closed();
     log(module, "unloading");
     unsafe { win::FreeLibraryAndExitThread(module, 0) }
 }
