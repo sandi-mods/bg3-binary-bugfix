@@ -315,3 +315,14 @@ granted by any other subclass are displayed in the Common tab.
 **Replacement behaviour:** The class tab displays the spells granted by every subclass of that class.
 
 **Implementation:** [dll/src/spellbook_subclass.rs](dll/src/spellbook_subclass.rs)
+
+### 27. New surfaces affect characters who are already standing in another surface
+
+**Defect:** When a ground surface is created under a character who is already standing in a different one,
+it does not affect them until they move. For example, Grease has no effect when cast on a character
+standing in water or blood.
+
+**Replacement behaviour:** The new surface affects the character immediately, as it does on bare ground.
+Walking from one surface into another is unchanged.
+
+**Implementation:** [dll/src/surface_on_surface.rs](dll/src/surface_on_surface.rs)
