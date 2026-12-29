@@ -355,3 +355,15 @@ with a Download button, which installs a mod without subscribing to it.
 
 **Implementation:** [dll/src/automatic_subscriptions.rs](dll/src/automatic_subscriptions.rs),
 [dll/src/download_without_subscribing.rs](dll/src/download_without_subscribing.rs)
+
+### 30. Karmic Dice do not work against the player in dialog rolls
+
+**Defect:** After a series of failed dialog rolls, Karmic Dice are intended to help the player by forcing a
+success. In some dialogs they force another failure instead, even if the character has Reliable Talent.
+This occurs when a skill or ability check is set up as a check by the character against themself, which
+Karmic Dice treat as a roll that is intended to fail.
+
+**Replacement behaviour:** Karmic Dice help the player to succeed in every dialog roll, as they already do
+in most dialogs. Rolls outside dialogs are unchanged.
+
+**Implementation:** [dll/src/karmic_dialog_rolls.rs](dll/src/karmic_dialog_rolls.rs)
