@@ -13,6 +13,21 @@ See [spec.md](spec.md).
 3. Create `.../Baldurs Gate 3/bin/NativeMods` if it does not already exist.
 4. Copy `BinaryBugfix.dll` and `BinaryBugfixReporter.exe` from the zip to `.../Baldurs Gate 3/bin/NativeMods`. Close the game first if replacing an existing copy.
 
+## Settings
+
+On first run a configuration file will be created at `.../Baldurs Gate 3/bin/NativeMods/BinaryBugfix.ini`
+
+```
+; No subclass is selected by default when levelling up (default: on)
+NoDefaultSubclass = on
+
+; Stop the game from automatically subscribing to installed mods found on mod.io (default: on)
+NoAutoSubscriptions = on
+
+; Don't subscribe to mods when downloading them from the in-game mod browser (default: on)
+DownloadWithoutSubscribing = on
+```
+
 ## Files
 
 - BinaryBugfix.dll - The bug fixer

@@ -239,16 +239,11 @@ only if an item that it shows could not be taken.
 
 ## Version 0.1.2
 
-### 21. Any number of mods can extend the same stats entry
+### 21. Allow stats entries to be modified an unlimited number of times
 
-**Defect:** Mods extend a stats entry by defining it again with `using` and the entry's own name. The game
-crashes while loading if an entry has seven or more such definitions, including the original. The mods
-responsible are not at fault: each further definition is read inside the previous one, until the game's
-stack is exhausted.
+**Defect:** Updating a stats entry "using" itself around 6 times or more exhausts the stack and crashes the game.
 
-**Replacement behaviour:** The stats load correctly. When an entry has reached this limit, a message
-identifies the entry and the mods that define it, because other players who use the same mods also need a
-fix for this defect. The message is displayed once per session, unless the entries or mods change. All
+**Replacement behaviour:** Allow a larger stack for long chains. When an entry of a dangerous length is found a message is shown to alert the user of a chain that would crash the game without Binary Bugfix or another solution. The message is displayed once per session, unless the entries or mods change. All
 affected entries are listed in `BinaryBugfix.log`.
 
 **Compatibility:** [BG3 Stats Fix](https://github.com/Alyciazsa/BG3-Stats-Fix) corrects the same defect. If
@@ -268,51 +263,35 @@ specifies another.
 
 **Implementation:** [dll/src/recharge_in_spell_picker.rs](dll/src/recharge_in_spell_picker.rs)
 
-### 23. UI mods can show which spells are rituals at level up
+### 23. Provide Ritual data for spells in the character creator and level up screens
 
-**Issue:** During character creation and when levelling up, nothing shows that a spell is a ritual. UI mods
-cannot add this, because the game does not provide the information to these screens.
+**Defect:** During character creation and when levelling up the UI does not show which spells can be cast Ritually.
 
-**Replacement behaviour:** Spells to choose and spells granted by a class have an additional property,
-`IsRitual`, which UI mods can use. Without such a mod, the screens are unchanged.
+**Replacement behaviour:** Adds `IsRitual` to the spell data. *Requires an additional UI mod to show the Ritual icon using this data.*
 
 **Implementation:** [dll/src/ritual_in_spell_picker.rs](dll/src/ritual_in_spell_picker.rs)
 
-### 24. No subclass is selected in advance when levelling up
+### 24. Remove default subclass selections
 
-**Defect:** When a character reaches the level that grants a subclass, one is already selected. The level
-up screen therefore includes the features of that subclass from the start, which makes it unclear what
-the class itself grants. The panel that announces the available subclasses is not displayed, and the
-level up can be completed without choosing a subclass.
+**Defect:** When levelling up with a subclass selection, the game pre-selects the first subclass, making it possible to miss that a subclass selection is available.
 
-**Replacement behaviour:** No subclass is selected until the player chooses one, and the level up cannot
-be completed before then. This also applies to Origin characters. If only one subclass is available, it
-remains selected. Character creation, respeccing to level 1, and automatic level ups are unaffected.
-
-**Setting:** To restore the original behaviour, set `NoDefaultSubclass = off` in `BinaryBugfix.ini`, in the
-same folder as the DLL, and restart the game. The file is created when the game starts.
+**Replacement behaviour:** With `NoDefaultSubclass = on` (default on), no subclass is pre-selected. Level 1 via character creator or respec is not changed.
 
 **Implementation:** [dll/src/level_up_without_subclass.rs](dll/src/level_up_without_subclass.rs)
 
-### 25. The level up screen displays what each subclass grants
+### 25. Improved support for secondary subclasses
 
-**Defect:** Classes added by mods can offer subclasses at more than one level. When the player selects the
-second subclass, the level up screen no longer displays the features gained from the first, and displays
-its spell choices as if the second subclass granted them. The character does gain the features.
+**Defect:** The game supports multiple subclasses per class - but the UI doesn't display it perfectly. The grants of earlier subclasses can appear as grants from a later subclass during later subclass selection until a new subclass is chosen (only with #24 - no subclass default) and after selection the earlier subclass grants are hidden.
 
-**Replacement behaviour:** At a level that offers a subclass, the features and spell choices gained from
-earlier subclasses are displayed with those of the class. The Subclass tab only displays what the selected
-subclass grants. At other levels, the features gained from all of the character's subclasses are displayed.
+**Replacement behaviour:** Primary subclass grants are shown as class grants when picking a new subclass. There may still be some flaws especially at higher levels where both subclasses grant new features.
 
 **Implementation:** [dll/src/earlier_subclass.rs](dll/src/earlier_subclass.rs)
 
-### 26. The spellbook displays the spells of every subclass with their class
+### 26. The spellbook displays the spells of secondary subclasses in the class tab
 
-**Defect:** Classes added by mods can offer subclasses at more than one level. The class tab in the
-spellbook only displays spells granted by the class and by one of the character's subclasses. Spells
-granted by any other subclass are displayed in the Common tab.
+**Defect:** Spells from secondary subclasses would appear in the Common tab instead of the Class spells tab.
 
-**Replacement behaviour:** The class tab displays the spells granted by every subclass of that class.
+**Replacement behaviour:** Secondary subclass spells appear in the Class tab.
 
 **Implementation:** [dll/src/spellbook_subclass.rs](dll/src/spellbook_subclass.rs)
 
@@ -335,35 +314,29 @@ require one, such as Hex, are added to it. If the original attack was a critical
 doubled.
 
 **Replacement behaviour:** Damage dealt back to an attacker does not count as an attack or as a critical
-hit. The conditions of the feature or status can still examine the original attack. Additional damage that
-an attacker deals with their own hit is unchanged.
+hit. The conditions of the feature or status can still examine the original attack.
 
 **Implementation:** [dll/src/damage_dealt_back.rs](dll/src/damage_dealt_back.rs)
 
-### 29. The game does not subscribe to installed mods on mod.io
+### 29. The in-game mod manager does not subscribe to and automatically redownload mod.io mods
 
-**Defect:** When the player is signed in to mod.io, the game subscribes to every installed mod that is
-available there, without asking. It also downloads subscribed mods that are not installed. If the player
-installs a mod manually and later deletes it, the game downloads it again.
+**Defect:** Downloading a mod from the in-game mod manager automatically subscribes to the mod. If the mod is deleted locally it is then automatically re-downloaded without being asked.
 
-**Replacement behaviour:** The game does not subscribe to mods by itself. Subscribed mods are still
-downloaded. Existing subscriptions are not removed. The Subscribe button in the mod browser is replaced
-with a Download button, which installs a mod without subscribing to it.
+Additionally, when an installed mod is found on mod.io the game automatically subscribes or re-subscribes to it causing this unwanted behaviour.
 
-**Settings:** In `BinaryBugfix.ini`, `NoAutoSubscriptions = off` restores the automatic subscriptions, and
-`DownloadWithoutSubscribing = off` restores the Subscribe button.
+**Replacement behaviour:** With `DownloadWithoutSubscribing = on` (default on) the Subscribe button is replaced with a Download button, downloading the mod without subscribing.
+
+With `NoAutoSubscriptions = on` (default on), installed mods are not automatically subscribed to.
+
+*Existing subscriptions will continue to be automatically downloaded - unsubscribe from them to stop that.*
 
 **Implementation:** [dll/src/automatic_subscriptions.rs](dll/src/automatic_subscriptions.rs),
 [dll/src/download_without_subscribing.rs](dll/src/download_without_subscribing.rs)
 
 ### 30. Karmic Dice do not work against the player in dialog rolls
 
-**Defect:** After a series of failed dialog rolls, Karmic Dice are intended to help the player by forcing a
-success. In some dialogs they force another failure instead, even if the character has Reliable Talent.
-This occurs when a skill or ability check is set up as a check by the character against themself, which
-Karmic Dice treat as a roll that is intended to fail.
+**Defect:** Some dialog rolls are considered to be against the player, causing Karmic Dice to help the player fail instead of succeed.
 
-**Replacement behaviour:** Karmic Dice help the player to succeed in every dialog roll, as they already do
-in most dialogs. Rolls outside dialogs are unchanged.
+**Replacement behaviour:** In dialog rolls, Karmic Dice only help the player to succeed.
 
 **Implementation:** [dll/src/karmic_dialog_rolls.rs](dll/src/karmic_dialog_rolls.rs)
