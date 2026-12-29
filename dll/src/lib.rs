@@ -38,9 +38,11 @@ mod dev_tools;
 mod effect_conditions;
 mod failed_dialog_rolls;
 mod failed_roll_log;
+mod file_message;
 mod finesse_throws;
 #[cfg(test)]
 mod game_exe;
+mod game_start;
 mod game_string;
 mod game_version;
 mod hidden_join;
@@ -57,6 +59,7 @@ mod reaction_off_hand;
 mod save_dc_log;
 mod sight_texts;
 mod spell_ability;
+mod startup_timing;
 #[cfg(feature = "dev-tools")]
 mod status_prototype;
 #[cfg(any(test, feature = "dev-tools"))]
@@ -71,22 +74,59 @@ mod win;
 
 use std::ffi::c_void;
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+static OUR_MODULE: OnceLock<usize> = OnceLock::new();
 
 #[no_mangle]
 pub extern "system" fn DllMain(module: win::Module, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == win::DLL_PROCESS_ATTACH {
+        startup_timing::dll_loaded();
         // Work happens off the loader lock. A Module is a plain address, so it crosses threads.
         let module = module as usize;
+        let _ = OUR_MODULE.set(module);
         std::thread::spawn(move || run(module as win::Module));
     }
     1
 }
 
+/// Native Mod Loader calls this before the game's own code starts.
+///
+/// With a loader that does not call it, the fixes that the game needs early have to win a race.
+#[no_mangle]
+pub extern "C" fn Init() {
+    unsafe { game_start::wait_for_the_fixes(win::GetModuleHandleW(std::ptr::null()) as usize, warn_of_missing_fixes) };
+}
+
+fn warn_of_missing_fixes() {
+    let Some(&module) = OUR_MODULE.get() else { return };
+    let module = module as win::Module;
+    log(module, "the fixes took too long to apply, so the game starts without waiting for the rest");
+    let Some(log_file) = win::module_path(module).map(|dll| dll.with_extension("log")) else { return };
+    let log_name = log_file.file_name().unwrap_or_default().to_string_lossy();
+    let page = file_message::ISSUES_PAGE;
+    let text = format!(
+        "Binary Bugfix has not completed initialization within {} seconds. The game can continue and Binary Bugfix \
+        will try to finish loading, but it may not load correctly.\n\n\
+        A log is in the NativeMods folder:\n{log_name}\n\n\
+        You can report this issue at:\n{page}\n\n\
+        Baldur's Gate 3 will continue when this message is dismissed.",
+        game_start::LONGEST_WAIT.as_secs()
+    );
+    let title = "Slow Binary Bugfix startup";
+    if !(file_message::FileMessage { title, text: &text, file: &log_file, page }.show_error()) {
+        win::show_error(title, &text);
+    }
+}
+
 fn run(module: win::Module) {
     log(module, concat!("version ", env!("CARGO_PKG_VERSION"), " loaded"));
     let base = unsafe { win::GetModuleHandleW(std::ptr::null()) } as usize;
+    startup_timing::wait_if_asked(win::module_path(module).as_deref());
+    startup_timing::first("we start on the fixes");
     // First, because the game loads its texts early.
     let text_hook = unsafe { sight_texts::Hook::install(base as *mut u8, image_size(base) as usize) };
     match &text_hook {
@@ -237,6 +277,11 @@ fn run(module: win::Module) {
         Some(fix) => log(module, &format!("take all fix at rva 0x{:x}", fix.address() - base)),
         None => log(module, "take all fix: the loop was not found, nothing patched"),
     }
+    startup_timing::first("every fix is in place");
+    game_start::fixes_are_in_place();
+    if !game_start::game_waits() {
+        log(module, "the game did not wait for the fixes");
+    }
     #[cfg(feature = "dev-tools")]
     let mut dev_tools = dev_tools::DevTools::start(module, base);
 
@@ -260,6 +305,7 @@ fn run(module: win::Module) {
             &effect_conditions::EVENTS,
             &long_inheritance::EVENTS,
             &spell_ability::EVENTS,
+            &startup_timing::EVENTS,
         ];
         for queue in queues {
             let events = queue.lock().map(|mut events| std::mem::take(&mut *events));
@@ -429,9 +475,11 @@ fn image_size(base: usize) -> u64 {
 
 /// Appends a line to BinaryBugfix.log beside the DLL.
 fn log(module: win::Module, line: &str) {
-    let Some(dll_path) = win::module_path(module) else { return };
-    let log_path = dll_path.with_extension("log");
+    // Kept, because asking Windows has to wait while another DLL is being loaded.
+    static LOG_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let log_path = LOG_PATH.get_or_init(|| Some(win::module_path(module)?.with_extension("log")));
+    let Some(log_path) = log_path else { return };
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path) {
-        let _ = writeln!(file, "{line}");
+        let _ = writeln!(file, "{line}{}", startup_timing::stamp());
     }
 }

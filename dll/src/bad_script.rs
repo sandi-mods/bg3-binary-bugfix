@@ -51,6 +51,7 @@ thread_local! {
 }
 
 unsafe extern "system" fn compile(state: usize, reader: usize, data: usize, name: usize, mode: usize) -> i32 {
+    crate::startup_timing::first("the game compiles a script");
     let original: Compile = std::mem::transmute(ORIGINAL_COMPILE.load(Ordering::Acquire));
     let status = original(state, reader, data, name, mode);
     let error = if status == SYNTAX_ERROR { text_on_top_of_stack(state) } else { None };

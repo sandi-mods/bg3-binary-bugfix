@@ -171,6 +171,7 @@ unsafe fn find_chains(definitions: &[*const Definition], sources: &Sources) -> V
 }
 
 unsafe extern "system" fn collect_file(stats: usize, path: *const GameString, file: usize) -> i32 {
+    crate::startup_timing::first("the game reads a stats file");
     let original: CollectFile = std::mem::transmute(COLLECT_FILE.load(Ordering::Acquire));
     let result = original(stats, 0, file);
     let path = path.as_ref().and_then(|path| path.as_str()).unwrap_or("(unknown file)");

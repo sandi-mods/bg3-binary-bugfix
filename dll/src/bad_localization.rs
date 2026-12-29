@@ -44,6 +44,7 @@ unsafe extern "system" fn load_file(
     unknown_2: u8,
     is_fallback: u8,
 ) -> bool {
+    crate::startup_timing::first("the game loads a localization file");
     let original: LoadFile = std::mem::transmute(ORIGINAL_LOAD_FILE.load(Ordering::Acquire));
     let outer = FILE_BEING_LOADED.replace(path);
     let loaded = original(repository, path, unknown_1, unknown_2, is_fallback);

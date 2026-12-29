@@ -136,6 +136,7 @@ unsafe extern "system" fn load_folder(
     is_fallback: bool,
     is_mod: bool,
 ) -> bool {
+    crate::startup_timing::first("the game loads a folder of texts");
     let original: LoadFolder = std::mem::transmute(ORIGINAL_LOAD_FOLDER.load(Ordering::Acquire));
     let loaded = original(repository, folder, is_fallback, is_mod);
     // The fallback is English, loaded before the player's own language.

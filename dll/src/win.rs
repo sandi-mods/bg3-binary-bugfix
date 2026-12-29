@@ -1,8 +1,8 @@
 //! The Win32 declarations this DLL needs.
 
-use std::ffi::{c_void, OsString};
-use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::ffi::{c_char, c_void, CStr, OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 pub type Module = *mut c_void;
 pub type Handle = *mut c_void;
@@ -24,6 +24,10 @@ const MB_ICONERROR: u32 = 0x10;
 const MB_ICONWARNING: u32 = 0x30;
 const MB_SETFOREGROUND: u32 = 0x1_0000;
 const MB_TOPMOST: u32 = 0x4_0000;
+const HWND_TOPMOST: isize = -1;
+const HWND_NOTOPMOST: isize = -2;
+const SWP_NOSIZE: u32 = 0x1;
+const SWP_NOMOVE: u32 = 0x2;
 
 #[repr(C)]
 pub struct ThreadEntry {
@@ -94,6 +98,12 @@ extern "system" {
     #[cfg(test)]
     pub fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
     pub fn GetModuleHandleW(name: *const u16) -> Module;
+    fn GlobalAlloc(flags: u32, size: usize) -> Handle;
+    fn GlobalLock(memory: Handle) -> *mut c_void;
+    fn GlobalUnlock(memory: Handle) -> i32;
+    fn GlobalFree(memory: Handle) -> Handle;
+    fn LoadLibraryW(name: *const u16) -> Module;
+    fn GetProcAddress(module: Module, name: *const c_char) -> usize;
     pub fn GetCurrentProcessId() -> u32;
     pub fn GetCurrentThreadId() -> u32;
     pub fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
@@ -108,6 +118,11 @@ extern "system" {
     pub fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     pub fn AddVectoredExceptionHandler(first: u32, handler: ExceptionHandler) -> *mut c_void;
     pub fn RemoveVectoredExceptionHandler(handle: *mut c_void) -> u32;
+    fn CreateProcessW(
+        program: *const u16, command_line: *mut u16, process_security: *const c_void, thread_security: *const c_void,
+        inherit_handles: i32, flags: u32, environment: *const c_void, folder: *const u16, startup: *const StartupInfo,
+        process: *mut ProcessInformation,
+    ) -> i32;
     pub fn RtlLookupFunctionEntry(pc: u64, image_base: *mut u64, history: *mut c_void) -> *const c_void;
     pub fn RtlVirtualUnwind(
         handler_type: u32,
@@ -124,10 +139,121 @@ extern "system" {
     pub fn FreeLibraryAndExitThread(module: Module, exit_code: u32) -> !;
 }
 
+#[repr(C)]
+struct StartupInfo {
+    size: u32,
+    unused: [usize; 12],
+}
+
+#[repr(C)]
+struct ProcessInformation {
+    process: Handle,
+    thread: Handle,
+    process_id: u32,
+    thread_id: u32,
+}
+
+/// Opens the folder in Explorer, with the file selected.
+pub fn show_in_folder(file: &Path) {
+    start_explorer("/select,", file);
+}
+
+/// Opens a page in the player's browser. Explorer does it, so that nothing more has to work in a crashed game.
+pub fn open_page(address: &str) {
+    start_explorer("", Path::new(address));
+}
+
+fn start_explorer(option: &str, file: &Path) {
+    if let Some(windows) = std::env::var_os("SystemRoot") {
+        start_with_file(&Path::new(&windows).join("explorer.exe"), option, file);
+    }
+}
+
+/// `option` goes directly before the quoted path of the file.
+fn start_with_file(program: &Path, option: &str, file: &Path) -> bool {
+    let mut command_line = OsString::from("\"");
+    command_line.extend([program.as_os_str(), OsStr::new("\" "), OsStr::new(option), OsStr::new("\"")]);
+    command_line.extend([file.as_os_str(), OsStr::new("\"")]);
+    let mut command_line = wide(command_line);
+    let startup = StartupInfo { size: size_of::<StartupInfo>() as u32, unused: [0; 12] };
+    let mut started = ProcessInformation { process: std::ptr::null_mut(), thread: std::ptr::null_mut(), process_id: 0, thread_id: 0 };
+    let nothing = std::ptr::null();
+    unsafe {
+        let ok = CreateProcessW(
+            wide(program).as_ptr(), command_line.as_mut_ptr(), nothing, nothing, 0, 0, nothing,
+            std::ptr::null(), &startup, &mut started,
+        );
+        if ok == 0 {
+            return false;
+        }
+        AllowSetForegroundWindow(started.process_id);
+        CloseHandle(started.thread);
+        CloseHandle(started.process);
+    }
+    true
+}
+
 #[link(name = "user32")]
 extern "system" {
+    fn AllowSetForegroundWindow(process_id: u32) -> i32;
     pub fn GetAsyncKeyState(key: i32) -> i16;
     fn MessageBoxW(owner: Handle, text: *const u16, title: *const u16, kind: u32) -> i32;
+    pub fn SendMessageW(window: Handle, message: u32, wide: usize, long: isize) -> isize;
+    fn OpenClipboard(window: Handle) -> i32;
+    fn EmptyClipboard() -> i32;
+    fn SetClipboardData(format: u32, memory: Handle) -> Handle;
+    fn CloseClipboard() -> i32;
+    fn SetForegroundWindow(window: Handle) -> i32;
+    fn SetWindowPos(window: Handle, after: isize, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32;
+}
+
+/// The text as Windows takes it.
+pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// Loads the DLL if needed.
+pub fn find_function(dll: &str, name: &CStr) -> Option<usize> {
+    let address = unsafe { GetProcAddress(LoadLibraryW(wide(dll).as_ptr()), name.as_ptr()) };
+    (address != 0).then_some(address)
+}
+
+/// Puts the text on the clipboard. False if another program is using the clipboard at the moment.
+pub fn copy_text(window: Handle, text: &str) -> bool {
+    const MOVEABLE: u32 = 2;
+    const UNICODE_TEXT: u32 = 13;
+    let text = wide(text);
+    unsafe {
+        if OpenClipboard(window) == 0 {
+            return false;
+        }
+        EmptyClipboard();
+        let memory = GlobalAlloc(MOVEABLE, size_of_val(text.as_slice()));
+        let target = GlobalLock(memory).cast::<u16>();
+        let mut is_copied = false;
+        if !target.is_null() {
+            target.copy_from_nonoverlapping(text.as_ptr(), text.len());
+            GlobalUnlock(memory);
+            is_copied = !SetClipboardData(UNICODE_TEXT, memory).is_null();
+        }
+        if !is_copied {
+            GlobalFree(memory); // otherwise it belongs to Windows now
+        }
+        CloseClipboard();
+        is_copied
+    }
+}
+
+/// Keeps the window above the others too.
+pub fn bring_to_front(window: Handle) {
+    unsafe {
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE);
+        SetForegroundWindow(window);
+    }
+}
+
+pub fn stop_staying_on_top(window: Handle) {
+    unsafe { SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE) };
 }
 
 /// Shows a message in front of the game, and waits until the player closes it.
@@ -141,7 +267,6 @@ pub fn show_warning(title: &str, text: &str) {
 }
 
 fn show_message(title: &str, text: &str, icon: u32) {
-    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let kind = icon | MB_SETFOREGROUND | MB_TOPMOST;
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), kind) };
 }
@@ -254,4 +379,14 @@ pub fn read<T: Copy + Default>(address: usize) -> Option<T> {
         ReadProcessMemory(GetCurrentProcess(), address, (&mut value as *mut T).cast(), size, &mut copied)
     };
     (ok != 0 && copied == size).then_some(value)
+}
+
+/// As `read`, for any number of bytes.
+pub fn read_bytes(address: usize, length: usize) -> Option<Vec<u8>> {
+    let mut bytes = vec![0u8; length];
+    let mut copied = 0;
+    let ok = unsafe {
+        ReadProcessMemory(GetCurrentProcess(), address, bytes.as_mut_ptr().cast(), length, &mut copied)
+    };
+    (ok != 0 && copied == length).then_some(bytes)
 }
