@@ -293,3 +293,25 @@ remains selected. Character creation, respeccing to level 1, and automatic level
 same folder as the DLL, and restart the game. The file is created when the game starts.
 
 **Implementation:** [dll/src/level_up_without_subclass.rs](dll/src/level_up_without_subclass.rs)
+
+### 25. The level up screen displays what each subclass grants
+
+**Defect:** Classes added by mods can offer subclasses at more than one level. When the player selects the
+second subclass, the level up screen no longer displays the features gained from the first, and displays
+its spell choices as if the second subclass granted them. The character does gain the features.
+
+**Replacement behaviour:** At a level that offers a subclass, the features and spell choices gained from
+earlier subclasses are displayed with those of the class. The Subclass tab only displays what the selected
+subclass grants. At other levels, the features gained from all of the character's subclasses are displayed.
+
+**Implementation:** [dll/src/earlier_subclass.rs](dll/src/earlier_subclass.rs)
+
+### 26. The spellbook displays the spells of every subclass with their class
+
+**Defect:** Classes added by mods can offer subclasses at more than one level. The class tab in the
+spellbook only displays spells granted by the class and by one of the character's subclasses. Spells
+granted by any other subclass are displayed in the Common tab.
+
+**Replacement behaviour:** The class tab displays the spells granted by every subclass of that class.
+
+**Implementation:** [dll/src/spellbook_subclass.rs](dll/src/spellbook_subclass.rs)

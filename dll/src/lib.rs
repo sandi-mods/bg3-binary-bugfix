@@ -38,6 +38,7 @@ mod crit_rules;
 mod detour;
 #[cfg(feature = "dev-tools")]
 mod dev_tools;
+mod earlier_subclass;
 mod effect_conditions;
 mod failed_dialog_rolls;
 mod failed_roll_log;
@@ -66,6 +67,7 @@ mod save_dc_log;
 mod settings;
 mod sight_texts;
 mod spell_ability;
+mod spellbook_subclass;
 mod startup_timing;
 #[cfg(feature = "dev-tools")]
 mod status_prototype;
@@ -326,6 +328,24 @@ fn run(module: win::Module) {
             Some(hooks)
         }
     };
+    let earlier_subclass_hooks =
+        unsafe { earlier_subclass::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    match &earlier_subclass_hooks {
+        Some(hooks) => {
+            let addresses: Vec<String> = hooks.addresses().map(|address| format!("0x{:x}", address - base)).collect();
+            log(module, &format!("earlier subclass hooks at rva {}", addresses.join(", ")));
+        }
+        None => log(module, "earlier subclass hooks: the code was not found, nothing patched"),
+    }
+    let spellbook_hooks =
+        unsafe { spellbook_subclass::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    match &spellbook_hooks {
+        Some(hooks) => {
+            let addresses: Vec<String> = hooks.addresses().map(|address| format!("0x{:x}", address - base)).collect();
+            log(module, &format!("spellbook subclass hooks at rva {}", addresses.join(", ")));
+        }
+        None => log(module, "spellbook subclass hooks: the code was not found, nothing patched"),
+    }
     startup_timing::first("every fix is in place");
     game_start::fixes_are_in_place();
     if !game_start::game_waits() {
@@ -345,6 +365,8 @@ fn run(module: win::Module) {
     let mut left_out_surface_logged = false;
     let mut recharge_logged = false;
     let mut subclass_logged = false;
+    let mut earlier_subclass_logged = false;
+    let mut spellbook_logged = false;
     let mut visibility_seen = (0, 0);
     let mut popups_seen = (0, 0);
     let mut texts_added_seen = 0;
@@ -411,6 +433,16 @@ fn run(module: win::Module) {
         if !subclass_logged && level_up_without_subclass::HAS_LEFT_EMPTY.load(Ordering::Relaxed) {
             log(module, "first level up without a selected subclass");
             subclass_logged = true;
+        }
+
+        if !earlier_subclass_logged && earlier_subclass::HAS_LISTED_EARLIER.load(Ordering::Relaxed) {
+            log(module, "first earlier subclass listed with its class at level up");
+            earlier_subclass_logged = true;
+        }
+
+        if !spellbook_logged && spellbook_subclass::HAS_LISTED_WITH_CLASS.load(Ordering::Relaxed) {
+            log(module, "first grant of another subclass listed with its class in the spellbook");
+            spellbook_logged = true;
         }
 
         let visibility = (
@@ -528,6 +560,12 @@ fn run(module: win::Module) {
         hook.remove();
     }
     if let Some(hooks) = &subclass_hooks {
+        hooks.remove();
+    }
+    if let Some(hooks) = &earlier_subclass_hooks {
+        hooks.remove();
+    }
+    if let Some(hooks) = &spellbook_hooks {
         hooks.remove();
     }
     #[cfg(feature = "dev-tools")]
