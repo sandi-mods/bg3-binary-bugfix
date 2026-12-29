@@ -33,7 +33,7 @@ ShowLongInheritanceWarning = on
 
 ## Files
 
-- BinaryBugfix.dll - The bug fixer
+- BinaryBugfix.dll - The bug fixer.
 - BinaryBugfixReporter.exe - A helper to send crash reports to me (choice given on crash). Not required otherwise.
 
 ## Crash reports
