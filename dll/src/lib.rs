@@ -20,6 +20,8 @@
 //! A popup names the mod and line when a comment in a localization file is about to crash the game.
 //! Another does the same for a syntax error in a script.
 //! Any number of mods can extend the same stats entry. A popup tells when that would crash the game.
+//! In character creation and level up, tooltips say when a spell recharges.
+//! The UI can also tell there which spells to choose are rituals.
 //!
 //! The `dev-tools` feature adds hotkeys and investigation tools. build.ps1 builds without it.
 #![allow(non_snake_case)] // the crate is named after the DLL it produces
@@ -56,6 +58,8 @@ mod pattern;
 mod polymorph_check;
 mod polymorph_in_dialogs;
 mod reaction_off_hand;
+mod recharge_in_spell_picker;
+mod ritual_in_spell_picker;
 mod save_dc_log;
 mod sight_texts;
 mod spell_ability;
@@ -127,7 +131,17 @@ fn run(module: win::Module) {
     let base = unsafe { win::GetModuleHandleW(std::ptr::null()) } as usize;
     startup_timing::wait_if_asked(win::module_path(module).as_deref());
     startup_timing::first("we start on the fixes");
-    // First, because the game loads its texts early.
+    // First, because the game registers what the UI can see once, soon after it starts.
+    let ritual_hooks = unsafe { ritual_in_spell_picker::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    startup_timing::first("the ritual hooks are in place");
+    match &ritual_hooks {
+        Some(hooks) => {
+            let [choice, granted] = hooks.addresses().map(|address| address - base);
+            log(module, &format!("spell picker ritual hooks at rva 0x{choice:x}, 0x{granted:x}"));
+        }
+        None => log(module, "spell picker ritual hooks: a function was not found, nothing patched"),
+    }
+    // Early, because the game loads its texts early.
     let text_hook = unsafe { sight_texts::Hook::install(base as *mut u8, image_size(base) as usize) };
     match &text_hook {
         Some(hook) => log(module, &format!("sight text hook at rva 0x{:x}", hook.address() - base)),
@@ -277,6 +291,14 @@ fn run(module: win::Module) {
         Some(fix) => log(module, &format!("take all fix at rva 0x{:x}", fix.address() - base)),
         None => log(module, "take all fix: the loop was not found, nothing patched"),
     }
+    let recharge_hook = unsafe { recharge_in_spell_picker::Hook::install(base as *mut u8, image_size(base) as usize) };
+    match &recharge_hook {
+        Some(hook) => {
+            let [choice, feature] = hook.addresses().map(|address| address - base);
+            log(module, &format!("spell picker recharge hooks at rva 0x{choice:x} and 0x{feature:x}"));
+        }
+        None => log(module, "spell picker recharge hooks: a call was not found, nothing patched"),
+    }
     startup_timing::first("every fix is in place");
     game_start::fixes_are_in_place();
     if !game_start::game_waits() {
@@ -290,6 +312,7 @@ fn run(module: win::Module) {
     let mut left_out_seen = 0;
     let mut blocked_logged = false;
     let mut left_out_surface_logged = false;
+    let mut recharge_logged = false;
     let mut visibility_seen = (0, 0);
     let mut popups_seen = (0, 0);
     let mut texts_added_seen = 0;
@@ -304,6 +327,7 @@ fn run(module: win::Module) {
             &crit_rules::EVENTS,
             &effect_conditions::EVENTS,
             &long_inheritance::EVENTS,
+            &ritual_in_spell_picker::EVENTS,
             &spell_ability::EVENTS,
             &startup_timing::EVENTS,
         ];
@@ -345,6 +369,11 @@ fn run(module: win::Module) {
         if !left_out_surface_logged && ignored_surfaces::HAS_LEFT_OUT.load(Ordering::Relaxed) {
             log(module, "first ignored surface left out beside another surface");
             left_out_surface_logged = true;
+        }
+
+        if !recharge_logged && recharge_in_spell_picker::HAS_FILLED_IN.load(Ordering::Relaxed) {
+            log(module, "first recharge added to the tooltip of a spell at level up");
+            recharge_logged = true;
         }
 
         let visibility = (
@@ -454,6 +483,12 @@ fn run(module: win::Module) {
     }
     if let Some(fix) = &take_all_fix {
         fix.remove();
+    }
+    if let Some(hooks) = &ritual_hooks {
+        hooks.remove();
+    }
+    if let Some(hook) = &recharge_hook {
+        hook.remove();
     }
     #[cfg(feature = "dev-tools")]
     dev_tools.stop();

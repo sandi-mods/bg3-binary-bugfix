@@ -32,7 +32,6 @@ pub fn parse(src: &str, out: &mut [B]) -> Option<usize> {
 }
 
 /// The offsets of every match, for code that occurs more than once.
-#[cfg(test)]
 pub fn offsets(hay: &[u8], site: &str) -> Vec<usize> {
     let mut parsed = [B::Any; 64];
     let Some(length) = parse(site, &mut parsed) else { return Vec::new() };

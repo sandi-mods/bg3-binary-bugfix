@@ -256,3 +256,24 @@ it has already been applied, Binary Bugfix leaves it in place and does not displ
 
 **Implementation:** [dll/src/long_inheritance.rs](dll/src/long_inheritance.rs). The approach is that of BG3
 Stats Fix by Alyciazsa.
+
+### 22. Tooltips at level up show when a spell or class action recharges
+
+**Defect:** During character creation and when levelling up, the tooltips of spells and class actions do
+not state when they recharge, for example after a short or long rest. The recharge is only displayed if
+the class specifies its own for that spell.
+
+**Replacement behaviour:** The tooltip displays the recharge of the spell itself, unless the class
+specifies another.
+
+**Implementation:** [dll/src/recharge_in_spell_picker.rs](dll/src/recharge_in_spell_picker.rs)
+
+### 23. UI mods can show which spells are rituals at level up
+
+**Issue:** During character creation and when levelling up, nothing shows that a spell is a ritual. UI mods
+cannot add this, because the game does not provide the information to these screens.
+
+**Replacement behaviour:** Spells to choose and spells granted by a class have an additional property,
+`IsRitual`, which UI mods can use. Without such a mod, the screens are unchanged.
+
+**Implementation:** [dll/src/ritual_in_spell_picker.rs](dll/src/ritual_in_spell_picker.rs)
