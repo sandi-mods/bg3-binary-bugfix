@@ -16,7 +16,12 @@ pub const CONTINUE_EXECUTION: i32 = -1;
 pub const CONTINUE_SEARCH: i32 = 0;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 const MEM_COMMIT_AND_RESERVE: u32 = 0x3000;
+/// The addresses that VirtualAlloc can place a block at are this far apart.
+const ALLOCATION_STEP: usize = 0x1_0000;
+const FIBER_FLAG_FLOAT_SWITCH: u32 = 1;
+const FIBER_COMMITTED: usize = 0x4_0000;
 const MB_ICONERROR: u32 = 0x10;
+const MB_ICONWARNING: u32 = 0x30;
 const MB_SETFOREGROUND: u32 = 0x1_0000;
 const MB_TOPMOST: u32 = 0x4_0000;
 
@@ -74,6 +79,20 @@ extern "system" {
     fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, previous: *mut u32) -> i32;
     fn FlushInstructionCache(process: Handle, address: *const c_void, size: usize) -> i32;
     fn VirtualAlloc(address: *const c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+    fn IsThreadAFiber() -> i32;
+    fn ConvertThreadToFiberEx(parameter: *mut c_void, flags: u32) -> *mut c_void;
+    fn ConvertFiberToThread() -> i32;
+    fn CreateFiberEx(
+        committed: usize,
+        reserved: usize,
+        flags: u32,
+        start: unsafe extern "system" fn(*mut c_void),
+        parameter: *mut c_void,
+    ) -> *mut c_void;
+    fn SwitchToFiber(fiber: *mut c_void);
+    fn DeleteFiber(fiber: *mut c_void);
+    #[cfg(test)]
+    pub fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
     pub fn GetModuleHandleW(name: *const u16) -> Module;
     pub fn GetCurrentProcessId() -> u32;
     pub fn GetCurrentThreadId() -> u32;
@@ -113,9 +132,63 @@ extern "system" {
 
 /// Shows a message in front of the game, and waits until the player closes it.
 pub fn show_error(title: &str, text: &str) {
+    show_message(title, text, MB_ICONERROR);
+}
+
+/// As `show_error`, for something that the game survives.
+pub fn show_warning(title: &str, text: &str) {
+    show_message(title, text, MB_ICONWARNING);
+}
+
+fn show_message(title: &str, text: &str, icon: u32) {
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let kind = MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST;
+    let kind = icon | MB_SETFOREGROUND | MB_TOPMOST;
     unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(title).as_ptr(), kind) };
+}
+
+struct FiberCall<'a> {
+    run: &'a mut dyn FnMut(),
+    caller: *mut c_void,
+}
+
+unsafe extern "system" fn run_on_fiber(call: *mut c_void) {
+    let call = &mut *call.cast::<FiberCall>();
+    (call.run)();
+    SwitchToFiber(call.caller);
+}
+
+/// Runs `run` on this thread, but with a new stack of `stack_size` bytes. Returns false, without having
+/// run it, if Windows does not provide the stack.
+pub fn run_with_stack(stack_size: usize, run: &mut dyn FnMut()) -> bool {
+    unsafe {
+        let was_fiber = IsThreadAFiber() != 0;
+        let caller = if was_fiber {
+            current_fiber()
+        } else {
+            ConvertThreadToFiberEx(std::ptr::null_mut(), FIBER_FLAG_FLOAT_SWITCH)
+        };
+        if caller.is_null() {
+            return false;
+        }
+        let mut call = FiberCall { run, caller };
+        let parameter = (&raw mut call).cast();
+        let fiber = CreateFiberEx(FIBER_COMMITTED, stack_size, FIBER_FLAG_FLOAT_SWITCH, run_on_fiber, parameter);
+        if !fiber.is_null() {
+            SwitchToFiber(fiber);
+            DeleteFiber(fiber);
+        }
+        if !was_fiber {
+            ConvertFiberToThread();
+        }
+        !fiber.is_null()
+    }
+}
+
+/// `GetCurrentFiber`, which is a macro in the Windows headers.
+unsafe fn current_fiber() -> *mut c_void {
+    let fiber;
+    std::arch::asm!("mov {}, gs:[0x20]", out(reg) fiber, options(nostack, readonly, preserves_flags));
+    fiber
 }
 
 pub fn module_path(module: Module) -> Option<PathBuf> {
@@ -147,7 +220,23 @@ pub unsafe fn write_code(address: *mut u8, bytes: &[u8]) -> bool {
 
 /// A new executable block holding `code`; it is never freed.
 pub fn executable_copy(code: &[u8]) -> Option<*mut u8> {
-    let block = unsafe { VirtualAlloc(std::ptr::null(), code.len(), MEM_COMMIT_AND_RESERVE, PAGE_EXECUTE_READWRITE) };
+    executable_copy_at(0, code)
+}
+
+/// As `executable_copy`, but close enough to `address` for a `call` there to reach it.
+pub fn executable_copy_near(address: usize, code: &[u8]) -> Option<*mut u8> {
+    const REACH: usize = 0x7000_0000; // less than 2 GB, to leave room for the block itself
+    let start = address & !(ALLOCATION_STEP - 1);
+    (ALLOCATION_STEP..REACH).step_by(ALLOCATION_STEP).find_map(|distance| {
+        let below = start.checked_sub(distance).filter(|&place| place != 0);
+        below.and_then(|place| executable_copy_at(place, code)).or_else(|| executable_copy_at(start + distance, code))
+    })
+}
+
+/// None if there is no room at `place`. Windows chooses the place if it is 0.
+fn executable_copy_at(place: usize, code: &[u8]) -> Option<*mut u8> {
+    let place = place as *const c_void;
+    let block = unsafe { VirtualAlloc(place, code.len(), MEM_COMMIT_AND_RESERVE, PAGE_EXECUTE_READWRITE) };
     let block = block.cast::<u8>();
     if block.is_null() {
         return None;

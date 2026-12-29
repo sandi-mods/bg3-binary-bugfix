@@ -236,3 +236,23 @@ fails.
 only if an item that it shows could not be taken.
 
 **Implementation:** [dll/src/take_all.rs](dll/src/take_all.rs)
+
+## Version 0.1.2
+
+### 21. Any number of mods can extend the same stats entry
+
+**Defect:** Mods extend a stats entry by defining it again with `using` and the entry's own name. The game
+crashes while loading if an entry has seven or more such definitions, including the original. The mods
+responsible are not at fault: each further definition is read inside the previous one, until the game's
+stack is exhausted.
+
+**Replacement behaviour:** The stats load correctly. When an entry has reached this limit, a message
+identifies the entry and the mods that define it, because other players who use the same mods also need a
+fix for this defect. The message is displayed once per session, unless the entries or mods change. All
+affected entries are listed in `BinaryBugfix.log`.
+
+**Compatibility:** [BG3 Stats Fix](https://github.com/Alyciazsa/BG3-Stats-Fix) corrects the same defect. If
+it has already been applied, Binary Bugfix leaves it in place and does not display the message.
+
+**Implementation:** [dll/src/long_inheritance.rs](dll/src/long_inheritance.rs). The approach is that of BG3
+Stats Fix by Alyciazsa.

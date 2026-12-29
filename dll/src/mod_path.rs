@@ -3,10 +3,19 @@
 /// The folder of the mod that a path such as `Mods/Some Mod/Localization/English/english.xml` is in.
 /// `subfolder` is the folder directly inside the mod's, here `Localization`.
 pub fn mod_folder<'a>(path: &'a str, subfolder: &str) -> Option<&'a str> {
+    folder_between(path, "Mods", subfolder)
+}
+
+/// The folder of the mod that a path such as `Public/Some Mod/Stats/Generated/Data/Armor.txt` is in.
+pub fn stats_mod_folder(path: &str) -> Option<&str> {
+    folder_between(path, "Public", "Stats")
+}
+
+fn folder_between<'a>(path: &'a str, parent: &str, subfolder: &str) -> Option<&'a str> {
     let mut folders = path.split(['/', '\\']).rev();
     folders.find(|folder| folder.eq_ignore_ascii_case(subfolder))?;
-    let mod_folder = folders.next()?;
-    folders.next()?.eq_ignore_ascii_case("Mods").then_some(mod_folder)
+    let folder = folders.next()?;
+    folders.next()?.eq_ignore_ascii_case(parent).then_some(folder)
 }
 
 /// The popup's line for the mod, or nothing if the file is not in a mod's folder.
@@ -27,5 +36,7 @@ mod tests {
         assert_eq!(localization("english.xml"), None);
         assert_eq!(mod_folder("Mods/Some Mod/Scripts/thoth/helpers/a.khn", "Scripts"), Some("Some Mod"));
         assert_eq!(mod_folder("Data/Scripts/thoth/helpers/a.khn", "Scripts"), None);
+        assert_eq!(stats_mod_folder("D:/BG3/Data/Public/Some Mod/Stats/Generated/Data/Armor.txt"), Some("Some Mod"));
+        assert_eq!(stats_mod_folder("Mods/Some Mod/Stats/Generated/Data/Armor.txt"), None);
     }
 }

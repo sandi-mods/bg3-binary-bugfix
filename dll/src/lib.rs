@@ -19,6 +19,7 @@
 //! Undiscovered objects stay hidden while the game unloads.
 //! A popup names the mod and line when a comment in a localization file is about to crash the game.
 //! Another does the same for a syntax error in a script.
+//! Any number of mods can extend the same stats entry. A popup tells when that would crash the game.
 //!
 //! The `dev-tools` feature adds hotkeys and investigation tools. build.ps1 builds without it.
 #![allow(non_snake_case)] // the crate is named after the DLL it produces
@@ -45,6 +46,7 @@ mod game_version;
 mod hidden_join;
 mod hidden_on_unload;
 mod ignored_surfaces;
+mod long_inheritance;
 mod mod_path;
 mod packages;
 mod pattern;
@@ -90,6 +92,15 @@ fn run(module: win::Module) {
     match &text_hook {
         Some(hook) => log(module, &format!("sight text hook at rva 0x{:x}", hook.address() - base)),
         None => log(module, "sight text hook: a function was not found, nothing patched"),
+    }
+    let inheritance_hooks =
+        unsafe { long_inheritance::Hooks::install(base as *mut u8, image_size(base) as usize) };
+    match &inheritance_hooks {
+        Ok(hooks) => {
+            let [file, definitions] = hooks.addresses().map(|address| address - base);
+            log(module, &format!("long inheritance hooks at rva 0x{file:x}, 0x{definitions:x}"));
+        }
+        Err(reason) => log(module, &format!("long inheritance hooks: {reason}, nothing patched")),
     }
     match unsafe { packages::find_manager(base as *const u8, image_size(base) as usize) } {
         Some(manager) => log(module, &format!("package manager at rva 0x{:x}", manager - base)),
@@ -247,6 +258,7 @@ fn run(module: win::Module) {
             &bad_script::EVENTS,
             &crit_rules::EVENTS,
             &effect_conditions::EVENTS,
+            &long_inheritance::EVENTS,
             &spell_ability::EVENTS,
         ];
         for queue in queues {
@@ -333,6 +345,9 @@ fn run(module: win::Module) {
     unsafe { win::CloseHandle(unload_request) };
     if let Some(hook) = &text_hook {
         hook.remove();
+    }
+    if let Ok(hooks) = &inheritance_hooks {
+        hooks.remove();
     }
     if let Some(hooks) = &bad_localization_hooks {
         hooks.remove();

@@ -14,6 +14,8 @@ pub fn absolute_jump(target: usize) -> [u8; ABSOLUTE_JUMP] {
     jump
 }
 
+const CALL_LENGTH: usize = 5;
+
 /// The jump written over the start of a function, where rax holds nothing yet.
 const ENTRY_JUMP: usize = 12;
 
@@ -107,6 +109,24 @@ impl Detour {
         let mut patch = vec![0x90; length];
         patch[..ABSOLUTE_JUMP].copy_from_slice(&absolute_jump(replacement));
         win::write_code(address, &patch).then_some(Self { function: address, replaced })
+    }
+
+    /// Changes where one `call` instruction goes. Other mods can still hook the function it called.
+    /// `before_jump` is code to run before going to `replacement`.
+    ///
+    /// # Safety
+    /// `call` must be a `call` instruction, and `replacement` must have the called function's signature,
+    /// as changed by `before_jump`.
+    pub unsafe fn redirect_call(call: *mut u8, before_jump: &[u8], replacement: usize) -> Option<Self> {
+        let mut relay = before_jump.to_vec();
+        relay.extend(absolute_jump(replacement));
+        let relay = win::executable_copy_near(call as usize, &relay)?;
+        let distance = i32::try_from(relay as isize - (call as isize + CALL_LENGTH as isize)).ok()?;
+
+        let replaced = std::slice::from_raw_parts(call, CALL_LENGTH).to_vec();
+        let mut patch = replaced.clone();
+        patch[1..].copy_from_slice(&distance.to_le_bytes());
+        win::write_code(call, &patch).then_some(Self { function: call, replaced })
     }
 
     pub fn address(&self) -> usize {
