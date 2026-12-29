@@ -26,6 +26,9 @@ NoAutoSubscriptions = on
 
 ; Don't subscribe to mods when downloading them from the in-game mod browser (default: on)
 DownloadWithoutSubscribing = on
+
+; Show a message when mods extend a stats entry more times than the game supports (default: on)
+ShowLongInheritanceWarning = on
 ```
 
 ## Files
@@ -45,7 +48,7 @@ If the game crashes, a report is written to `.../Baldurs Gate 3/bin/NativeMods/B
 
 If Binary Bugfix thinks it was possibly involved in the crash, `BinaryBugfixReporter.exe` opens, giving you the option to send a report to me. Including the loaded DLLs, your mods, and the recent log entries on the report is optional. The **View report** button lets you see exactly what will be sent before sending.
 
-## Layout
+## Source code layout
 
 | folder | role |
 | --- | --- |
@@ -57,7 +60,7 @@ If Binary Bugfix thinks it was possibly involved in the crash, `BinaryBugfixRepo
 | reporter/target/x86_64-pc-windows-msvc/release | reporter optimized builds |
 | dist | final release ready .dll and reporter .exe |
 
-## Building
+## Building from source
 
 Building requires Windows, [Rust](https://rustup.rs) with the default MSVC toolchain, and an installation of
 Baldur's Gate 3.

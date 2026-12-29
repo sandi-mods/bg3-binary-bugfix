@@ -14,7 +14,7 @@ use crate::game_string::GameString;
 use crate::mod_path::stats_mod_folder;
 use crate::win;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// The end of loading stats: reading all definitions, another step, and the check of the stack cookie.
@@ -52,6 +52,8 @@ static READ_DEFINITIONS: AtomicUsize = AtomicUsize::new(0);
 static COLLECT_FILE: AtomicUsize = AtomicUsize::new(0);
 static SOURCES: Mutex<Option<Sources>> = Mutex::new(None);
 static LAST_POPUP: Mutex<String> = Mutex::new(String::new());
+/// The player's setting. The log says the same either way.
+pub static SHOW_WARNING: AtomicBool = AtomicBool::new(true);
 /// Lines for the log, written by the DLL's own thread.
 pub static EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -205,7 +207,9 @@ unsafe extern "system" fn read_definitions(stats: usize) -> bool {
         return original(stats);
     }
     add_event(format!("stats read with a stack of {stack_size:#x} bytes"));
-    show_popup(&explanation(&chains));
+    if SHOW_WARNING.load(Ordering::Relaxed) {
+        show_popup(&explanation(&chains));
+    }
     result
 }
 
@@ -297,7 +301,6 @@ mod tests {
     use super::*;
     use crate::detour::absolute_jump;
     use crate::game_exe::{GameExe, Rva};
-    use std::sync::atomic::AtomicBool;
 
     const GAME_STACK: usize = 0x10_0000;
     const GAME_FRAME: usize = 135_952;
@@ -473,7 +476,14 @@ mod tests {
         assert_eq!(load_extended(image, &stand_in, 5), (6, false));
         assert_eq!(events(), ["longest stats inheritance: \"Sword\", 6 definitions"]);
 
+        let last_popup = || LAST_POPUP.lock().unwrap().clone();
+        SHOW_WARNING.store(false, Ordering::Relaxed);
         assert_eq!(load_extended(image, &stand_in, 6), (7, false));
+        assert_eq!((last_popup().as_str(), events().len()), ("", 3), "the log without the message");
+
+        SHOW_WARNING.store(true, Ordering::Relaxed);
+        assert_eq!(load_extended(image, &stand_in, 6), (7, false));
+        assert!(last_popup().contains("Entry: Sword\n"));
         let mods = "Shared, Mod 1, Mod 2, Mod 3, Mod 4, Mod 5, Mod 6";
         assert_eq!(
             events(),

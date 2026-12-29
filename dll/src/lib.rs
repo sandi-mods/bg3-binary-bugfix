@@ -199,6 +199,7 @@ fn run(module: win::Module) {
         Some(hook) => log(module, &format!("text hook at rva 0x{:x}", hook.address() - base)),
         None => log(module, "text hook: a function was not found, nothing patched"),
     }
+    long_inheritance::SHOW_WARNING.store(settings.show_long_inheritance_warning, Ordering::Relaxed);
     let inheritance_hooks =
         unsafe { long_inheritance::Hooks::install(base as *mut u8, image_size(base) as usize) };
     startup_timing::first("the long inheritance hooks are in place");

@@ -20,6 +20,9 @@ const NEW_FILE: &str = "\
 
 ; Don't subscribe to mods when downloading them from the in-game mod browser. Default: on
 ; DownloadWithoutSubscribing = on
+
+; Show a message when mods extend a stats entry more times than the game supports. Default: on
+; ShowLongInheritanceWarning = on
 ";
 
 #[derive(Debug, PartialEq)]
@@ -27,11 +30,17 @@ pub struct Settings {
     pub no_default_subclass: bool,
     pub no_auto_subscriptions: bool,
     pub download_without_subscribing: bool,
+    pub show_long_inheritance_warning: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { no_default_subclass: true, no_auto_subscriptions: true, download_without_subscribing: true }
+        Self {
+            no_default_subclass: true,
+            no_auto_subscriptions: true,
+            download_without_subscribing: true,
+            show_long_inheritance_warning: true,
+        }
     }
 }
 
@@ -67,6 +76,7 @@ impl Settings {
             "nodefaultsubclass" => &mut self.no_default_subclass,
             "noautosubscriptions" => &mut self.no_auto_subscriptions,
             "downloadwithoutsubscribing" => &mut self.download_without_subscribing,
+            "showlonginheritancewarning" => &mut self.show_long_inheritance_warning,
             _ => return Err("unknown name"),
         };
         *setting = match value.trim().to_ascii_lowercase().as_str() {
@@ -93,8 +103,12 @@ pub fn create_file(file: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    const ALL_ON: Settings =
-        Settings { no_default_subclass: true, no_auto_subscriptions: true, download_without_subscribing: true };
+    const ALL_ON: Settings = Settings {
+        no_default_subclass: true,
+        no_auto_subscriptions: true,
+        download_without_subscribing: true,
+        show_long_inheritance_warning: true,
+    };
 
     fn is_on(contents: &str) -> bool {
         Settings::parse(contents).0.no_default_subclass
@@ -118,6 +132,7 @@ mod tests {
         assert_eq!(off("NoDefaultSubclass"), Settings { no_default_subclass: false, ..ALL_ON });
         assert_eq!(off("NoAutoSubscriptions"), Settings { no_auto_subscriptions: false, ..ALL_ON });
         assert_eq!(off("DownloadWithoutSubscribing"), Settings { download_without_subscribing: false, ..ALL_ON });
+        assert_eq!(off("ShowLongInheritanceWarning"), Settings { show_long_inheritance_warning: false, ..ALL_ON });
     }
 
     #[test]
@@ -141,7 +156,7 @@ mod tests {
     fn the_new_file_shows_the_defaults_and_changes_nothing() {
         assert_eq!(Settings::parse(NEW_FILE), (Settings::default(), Vec::new()));
         let setting_lines: Vec<_> = NEW_FILE.lines().filter(|line| line.contains('=')).collect();
-        assert_eq!(setting_lines.len(), 3);
+        assert_eq!(setting_lines.len(), 4);
         for line in setting_lines {
             let without_semicolon = line.trim_start_matches("; ");
             let expected = vec![format!("setting: {without_semicolon}")];

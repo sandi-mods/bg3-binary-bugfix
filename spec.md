@@ -243,7 +243,7 @@ only if an item that it shows could not be taken.
 
 **Defect:** Updating a stats entry "using" itself around 6 times or more exhausts the stack and crashes the game.
 
-**Replacement behaviour:** Allow a larger stack for long chains. When an entry of a dangerous length is found a message is shown to alert the user of a chain that would crash the game without Binary Bugfix or another solution. The message is displayed once per session, unless the entries or mods change. All
+**Replacement behaviour:** Allow a larger stack for long chains. With `ShowLongInheritanceWarning = on` (default on), when an entry of a dangerous length is found a message is shown to alert the user of a chain that would crash the game without Binary Bugfix or another solution. The message is displayed once per session, unless the entries or mods change. All
 affected entries are listed in `BinaryBugfix.log`.
 
 **Compatibility:** [BG3 Stats Fix](https://github.com/Alyciazsa/BG3-Stats-Fix) corrects the same defect. If
