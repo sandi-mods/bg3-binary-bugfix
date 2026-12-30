@@ -60,7 +60,18 @@ function Build-Release([string]$folder, [string]$fileName) {
 
     $built = Join-Path $folder "target\$target\release\$fileName"
     if ((Read-Characters $built).Contains($HOME)) { throw "$fileName contains the path $HOME. dist not changed." }
+    Assert-VersionDetails $built
     $built
+}
+
+# Both files carry the DLL's version, shown by Windows under Properties > Details.
+function Assert-VersionDetails([string]$built) {
+    $cargoToml = Get-Content (Join-Path $dllFolder 'Cargo.toml') -Raw
+    $version = [regex]::Match($cargoToml, '(?m)^version = "([^"]+)"').Groups[1].Value
+    $details = (Get-Item $built).VersionInfo
+    $isComplete = $details.ProductName -eq 'Binary Bugfix' -and $details.ProductVersion -eq $version -and
+        $details.FileVersion -eq $version -and $details.FileDescription -and $details.LegalCopyright
+    if (-not $isComplete) { throw "$built has missing or wrong version details. dist not changed." }
 }
 
 function Build-Dll {
