@@ -237,7 +237,7 @@ only if an item that it shows could not be taken.
 
 **Implementation:** [dll/src/take_all.rs](dll/src/take_all.rs)
 
-## Version 0.1.2
+## Version 0.2.0
 
 ### 21. Allow stats entries to be modified an unlimited number of times
 
