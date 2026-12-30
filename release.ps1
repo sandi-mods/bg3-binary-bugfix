@@ -9,8 +9,9 @@
 # addresses in crash reports. If the build fails, the old version is put back. It does not push.
 #Requires -Version 7
 # Older versions write zips that do not unpack properly on Linux.
+[CmdletBinding(PositionalBinding = $false)] # so a mistyped argument stops the script
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, Position = 0)]
     [ValidatePattern('^(major|minor|patch|\d+\.\d+\.\d+)$')]
     [string]$NewVersion,
     # The game's bin folder, passed on to build.ps1.
