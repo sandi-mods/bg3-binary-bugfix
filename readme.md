@@ -10,8 +10,7 @@ See [spec.md](spec.md).
 
 1. Install Native Mod Loader: <https://www.nexusmods.com/baldursgate3/mods/944>
 2. Download the latest zip from the [releases page](https://github.com/sandi-mods/bg3-binary-bugfix/releases/latest).
-3. Create `.../Baldurs Gate 3/bin/NativeMods` if it does not already exist.
-4. Copy `BinaryBugfix.dll` and `BinaryBugfixReporter.exe` from the zip to `.../Baldurs Gate 3/bin/NativeMods`. Close the game first if replacing an existing copy.
+3. Extract and copy the `bin` folder (containing `NativeMods/BinaryBugfix.dll` and `NativeMods/BinaryBugfixReporter.exe`) to the `Baldurs Gate 3` game folder. Close the game first if replacing an existing copy.
 
 ## Settings
 

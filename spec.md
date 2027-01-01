@@ -8,20 +8,21 @@ implementation. Entries are listed under the version that introduced them.
 
 ### 1. Reactions preserve critical hit rules
 
-**Defect:** When a reaction modifies an attack roll, the critical result is determined again from the
+**Defect:** When a reaction modifies an attack roll, the critical status for damage is determined again from the
 die alone. Immunity to critical hits and effects that guarantee a critical hit are disregarded. A
-natural 20 can therefore score a critical hit against an immune target, and an attack against a
-paralysed target can lose its guaranteed critical hit.
+natural 20 can therefore count as critical hit against an immune target, and an attack against a
+paralysed target can lose its guaranteed critical.
 
 **Replacement behaviour:** The critical hit rules that applied to the original roll also apply to the
-modified roll. Immunity takes precedence over a guaranteed critical hit.
+modified roll. Immunity takes precedence over a guaranteed critical hit like it does normally.
 
 **Implementation:** [dll/src/crit_rules.rs](dll/src/crit_rules.rs)
 
 ### 2. Reactions preserve automatic hits and misses
 
-**Defect:** When a reaction modifies an attack roll, the outcome is determined solely by comparing the
-total with the target's Armour Class. A natural 20 can miss, and a natural 1 can hit.
+**Defect:** When a reaction modifies an attack roll, whether it hits is determined solely by comparing the
+total with the target's Armour Class, without automatically hits or misses for critical rolls. A natural 20
+can miss and a natural 1 can hit.
 
 **Replacement behaviour:** A modified attack roll follows the same rules as an unmodified one. A
 critical success always hits, including one within an expanded critical range, and a critical failure
